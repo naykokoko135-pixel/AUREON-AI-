@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Myanmar Recap Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo-dot"></span>
+      <div>
+        <h1>Myanmar Recap Studio</h1>
+        <p class="subtitle">Standalone Burmese Recap Pipeline • Free-Tier &amp; &lt;512MB RAM</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span id="healthBadge" class="badge badge-muted">Checking health...</span>
+      <button id="logoutBtn" class="btn btn-ghost hidden" onclick="logout()">Logout</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="loginCard" class="card auth-card hidden">
+      <h2>Studio Sign In</h2>
+      <p class="muted">Sign in to manage Discovery Radar, AI Recap Jobs, and 720p Rendering.</p>
+      <div class="form-row">
+        <input id="loginUser" type="text" placeholder="Username" value="admin" />
+        <input id="loginPass" type="password" placeholder="Password" />
+        <button class="btn btn-primary" onclick="login()">Sign In</button>
+      </div>
+      <p id="loginError" class="error-text"></p>
+    </section>
+
+    <div id="dashboardContent" class="grid hidden">
+      <!-- Health & Metrics -->
+      <section class="card span-2">
+        <div class="card-header">
+          <h2>System Health &amp; Resource Monitor</h2>
+          <button class="btn btn-secondary" onclick="refreshAll()">Refresh</button>
+        </div>
+        <div id="healthGrid" class="stats-grid"></div>
+      </section>
+
+      <!-- Discovery Radar -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Discovery Radar</h2>
+          <button class="btn btn-primary" onclick="runRadar()">Scan Free Catalog</button>
+        </div>
+        <p class="muted">Anime, 3D Animation, Cartoon, Donghua, International Movies (Indian excluded, SHA-256 dedup).</p>
+        <div id="radarSummary" class="notice hidden"></div>
+        <div id="mediaList" class="list-container"></div>
+      </section>
+
+      <!-- Create Custom Recap Job -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Quick Recap Job</h2>
+        </div>
+        <div class="stack">
+          <input id="jobTitle" type="text" placeholder="Title (e.g. Skyward Lanterns)" />
+          <select id="jobCategory">
+            <option value="anime">Anime</option>
+            <option value="3d_animation">3D Animation</option>
+            <option value="cartoon">Cartoon</option>
+            <option value="donghua">Donghua</option>
+            <option value="international_movie">International Movie</option>
+          </select>
+          <textarea id="jobSynopsis" rows="3" placeholder="Enter grounded story synopsis..."></textarea>
+          <button class="btn btn-primary" onclick="createCustomJob()">Generate Burmese Recap &amp; 720p MP4</button>
+        </div>
+      </section>
+
+      <!-- Jobs Queue & Artifacts -->
+      <section class="card span-2">
+        <div class="card-header">
+          <h2>Recap Jobs &amp; Artifacts</h2>
+        </div>
+        <div id="jobsList" class="list-container"></div>
+      </section>
+
+      <!-- Dashboard Logs -->
+      <section class="card span-2">
+        <div class="card-header">
+          <h2>Live Pipeline Logs</h2>
+        </div>
+        <pre id="logsBox" class="logs-box">Loading logs...</pre>
+      </section>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

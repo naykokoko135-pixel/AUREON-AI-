@@ -1,0 +1,14 @@
+.env
+__pycache__/
+*.py[cod]
+*.db
+*.db-wal
+*.db-shm
+data/
+.venv/
+venv/
+*.mp4
+*.mp3
+*.wav
+*.srt
+.DS_Store

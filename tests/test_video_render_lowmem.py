@@ -54,11 +54,11 @@ class TestRealVideoRenderLowMemoryAndRecovery(unittest.TestCase):
             source_video=self.source_mp4,
             simulate_crash_after_chunk=2,
         )
-        self.assertEqual(crashed["status"], "failed")
+        self.assertEqual(crashed["status"], "FAILED")
         self.assertEqual(crashed["completed_chunks"], 2)
 
         resumed = self.pipeline.retry_or_resume(crashed["id"])
-        self.assertEqual(resumed["status"], "completed")
+        self.assertEqual(resumed["status"], "COMPLETED")
         self.assertEqual(resumed["is_synthetic_preview"], 0)
         self.assertGreaterEqual(resumed["retry_count"], 1)
 

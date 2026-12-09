@@ -67,7 +67,7 @@ class TestPhase2RealSourceAndLocalProd(unittest.TestCase):
             synopsis="A courier navigates a floating city to deliver a star-compass before dawn.",
             source_video=source_mp4,
         )
-        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["status"], "COMPLETED")
 
         out_mp4 = Path(job["video_path"])
         self.assertTrue(out_mp4.exists())

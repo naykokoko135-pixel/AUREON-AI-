@@ -12,7 +12,7 @@
       <span class="logo-dot"></span>
       <div>
         <h1>Myanmar Recap Studio</h1>
-        <p class="subtitle">Standalone Burmese Recap Pipeline • Free-Tier &amp; &lt;512MB RAM</p>
+        <p class="subtitle">Video-Only Burmese Recap Pipeline • 16:9 &amp; 9:16 • &lt;512MB RAM</p>
       </div>
     </div>
     <div class="header-actions">
@@ -24,7 +24,7 @@
   <main class="container">
     <section id="loginCard" class="card auth-card hidden">
       <h2>Studio Sign In</h2>
-      <p class="muted">Sign in to upload source videos, run Discovery Radar, and manage 720p Recap Jobs.</p>
+      <p class="muted">Sign in to upload real source videos, match clips, and render 720p Burmese recaps.</p>
       <div class="form-row">
         <input id="loginUser" type="text" placeholder="Username" value="admin" />
         <input id="loginPass" type="password" placeholder="Password" />
@@ -44,9 +44,9 @@
 
       <section class="card">
         <div class="card-header">
-          <h2>Upload Source Video</h2>
+          <h2>Source Video Upload</h2>
         </div>
-        <p class="muted">Upload real MP4/MKV source footage for story-matched Burmese recap rendering.</p>
+        <p class="muted">Real MP4/MKV footage only (images &amp; audio-only rejected via ffprobe).</p>
         <div class="stack">
           <input id="uploadFile" type="file" accept="video/*" />
           <input id="uploadTitle" type="text" placeholder="Title (e.g. Skyward Lanterns)" />
@@ -57,26 +57,29 @@
             <option value="donghua">Donghua</option>
             <option value="international_movie">International Movie</option>
           </select>
+          <select id="jobAspectRatio">
+            <option value="16:9">16:9 (YouTube / Facebook 1280x720)</option>
+            <option value="9:16">9:16 (TikTok / Reels 720x1280)</option>
+          </select>
           <input id="uploadCountry" type="text" placeholder="Origin Country (e.g. JP, CN, US)" value="JP" />
           <textarea id="uploadSynopsis" rows="3" placeholder="Grounded story synopsis..."></textarea>
-          <button class="btn btn-primary" onclick="uploadSourceVideo()">Upload &amp; Register Video</button>
+          <button class="btn btn-primary" onclick="uploadSourceVideo()">Upload &amp; Validate Video</button>
           <p id="uploadStatus" class="muted"></p>
         </div>
       </section>
 
       <section class="card">
         <div class="card-header">
-          <h2>Discovery Radar (Live Feeds)</h2>
-          <button class="btn btn-primary" onclick="runRadar()">Scan AniList / Jikan / TVMaze</button>
+          <h2>Uploaded Videos &amp; Discovery Library</h2>
+          <button class="btn btn-secondary" onclick="runRadar()">Scan Feeds</button>
         </div>
-        <p class="muted">Live public metadata feeds (Indian excluded, live-action/animation classified, SHA-256 dedup).</p>
         <div id="radarSummary" class="notice hidden"></div>
         <div id="mediaList" class="list-container"></div>
       </section>
 
       <section class="card span-2">
         <div class="card-header">
-          <h2>Recap Jobs &amp; Artifacts</h2>
+          <h2>Recap Jobs, Clip Provenance &amp; Output Preview</h2>
         </div>
         <div id="jobsList" class="list-container"></div>
       </section>

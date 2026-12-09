@@ -69,8 +69,8 @@ class TelegramBotController:
         if cmd == "/status":
             jobs = self.db.list_jobs(limit=100)
             media = self.db.list_media_items(limit=100)
-            completed = sum(1 for j in jobs if j["status"] == "completed")
-            failed = sum(1 for j in jobs if j["status"] == "failed")
+            completed = sum(1 for j in jobs if j["status"] == "COMPLETED")
+            failed = sum(1 for j in jobs if j["status"] == "FAILED")
             return (
                 f"Studio Status\n"
                 f"Media Indexed: {len(media)}\n"

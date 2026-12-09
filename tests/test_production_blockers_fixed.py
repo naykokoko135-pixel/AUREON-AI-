@@ -109,7 +109,7 @@ class TestProductionBlockersFixed(unittest.TestCase):
             output_dir=self.base / "outputs",
             temp_dir=self.base / "tmp",
             auth_enabled=False,
-            require_source_video=True,
+            auto_acquire_video=False,
             telegram_webhook_secret="sec",
         )
         app = create_app(settings)
@@ -184,7 +184,7 @@ class TestProductionBlockersFixed(unittest.TestCase):
             output_dir=self.base / "outputs",
             temp_dir=self.base / "tmp",
             auth_enabled=False,
-            require_source_video=True,
+            auto_acquire_video=False,
             require_real_speech=False,
             telegram_webhook_secret="sec",
         )
@@ -198,14 +198,14 @@ class TestProductionBlockersFixed(unittest.TestCase):
             source_video=src,
         )
         # Simulate mid-flight crash state in SQLite
-        db.update_job(job["id"], status="rendering", current_stage="rendering")
+        db.update_job(job["id"], status="RENDERING", current_stage="RENDERING")
 
         app = create_app(settings)
         with TestClient(app) as client:
             completed = False
             for _ in range(60):
                 data = client.get(f"/api/jobs/{job['id']}").json()["job"]
-                if data["status"] == "completed":
+                if data["status"] == "COMPLETED":
                     completed = True
                     break
                 time.sleep(0.25)

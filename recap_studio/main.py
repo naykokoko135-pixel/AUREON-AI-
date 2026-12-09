@@ -1,4 +1,4 @@
-"""FastAPI application for Myanmar Recap Studio."""
+"""FastAPI application for Myanmar Recap Studio (Video-Only Edition)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from .radar import (
     is_indian_production,
     validate_and_normalize_category,
 )
-from .renderer import ChunkedVideoRenderer, probe_video_duration, read_rss_mb
+from .renderer import ChunkedVideoRenderer, read_rss_mb
 from .security import (
     SlidingWindowRateLimiter,
     TokenManager,
@@ -36,6 +36,7 @@ from .security import (
 )
 from .telegram_bot import TelegramBotController
 from .tts_srt import BurmeseTTSService
+from .video_acquisition import VideoAcquisitionService, validate_real_video_file
 from .worker import BackgroundJobWorker
 
 logger = get_logger("recap_studio.main")
@@ -63,7 +64,7 @@ class CreateJobRequest(BaseModel):
     title: Optional[str] = None
     category: str = "anime"
     synopsis: Optional[str] = None
-    allow_synthetic_preview: bool = False
+    aspect_ratio: str = "16:9"
     simulate_crash_after_chunk: Optional[int] = None
 
 
@@ -76,6 +77,7 @@ def _sanitize_filename(name: str) -> str:
 def create_app(
     custom_settings: Optional[Settings] = None,
     custom_radar: Optional[DiscoveryRadar] = None,
+    custom_acquisition: Optional[VideoAcquisitionService] = None,
 ) -> FastAPI:
     settings = custom_settings or load_settings()
     settings.ensure_directories()
@@ -93,6 +95,7 @@ def create_app(
     ai_engine = AIStoryEngine(settings)
     tts_service = BurmeseTTSService(settings)
     renderer = ChunkedVideoRenderer(settings)
+    acquisition = custom_acquisition or VideoAcquisitionService(settings)
 
     telegram_holder: Dict[str, TelegramBotController] = {}
 
@@ -107,6 +110,7 @@ def create_app(
         ai_engine=ai_engine,
         tts_service=tts_service,
         renderer=renderer,
+        acquisition=acquisition,
         notifier=_notify,
     )
     worker = BackgroundJobWorker(settings=settings, db=db, pipeline=pipeline)
@@ -115,8 +119,8 @@ def create_app(
 
     app = FastAPI(
         title="Myanmar Recap Studio API",
-        version="2.0.0",
-        description="Standalone Myanmar-language media recap production studio.",
+        version="3.0.0",
+        description="Standalone Video-Only Myanmar AI Recap Studio.",
     )
 
     app.state.settings = settings
@@ -176,6 +180,7 @@ def create_app(
             "rss_mb": rss_mb,
             "max_ram_mb": settings.max_ram_mb,
             "worker_concurrency": settings.worker_concurrency,
+            "auto_acquire_video": settings.auto_acquire_video,
             "ai_providers": settings.configured_ai_providers() or ["offline_grounded_fallback"],
             "myvoice_configured": bool(settings.myvoice_api_url),
             "telegram_webhook_configured": bool(settings.telegram_webhook_secret),
@@ -209,6 +214,13 @@ def create_app(
     @app.get("/api/media")
     def list_media(category: Optional[str] = None, _: str = Depends(_auth_dep)) -> Dict[str, Any]:
         return {"items": db.list_media_items(category=category, limit=100)}
+
+    @app.get("/api/media/{media_id}/video")
+    def stream_source_video(media_id: int, _: str = Depends(_auth_dep)) -> FileResponse:
+        media = db.get_media_item(media_id)
+        if not media or not media.get("source_video_path") or not Path(media["source_video_path"]).exists():
+            raise HTTPException(status_code=404, detail="Source video not found")
+        return FileResponse(path=media["source_video_path"], filename=Path(media["source_video_path"]).name)
 
     @app.post("/api/media/upload")
     async def upload_source_video(
@@ -249,10 +261,6 @@ def create_app(
                 hasher.update(chunk)
                 out_f.write(chunk)
 
-        if total_bytes < 512:
-            dest_path.unlink(missing_ok=True)
-            raise HTTPException(status_code=400, detail="Uploaded video file is too small or empty.")
-
         digest = hasher.hexdigest()
         existing = db.get_media_by_sha256(digest)
         if existing:
@@ -263,10 +271,10 @@ def create_app(
             )
 
         try:
-            dur = int(round(probe_video_duration(dest_path)))
+            info = validate_real_video_file(dest_path)
         except Exception as exc:
             dest_path.unlink(missing_ok=True)
-            raise HTTPException(status_code=400, detail=f"Invalid video file: {exc}")
+            raise HTTPException(status_code=400, detail=str(exc))
 
         media_id = db.insert_media_item({
             "title": title,
@@ -276,19 +284,27 @@ def create_app(
             "language": language,
             "source_url": "",
             "source_video_path": str(dest_path),
-            "sha256_hash": digest,
+            "sha256_hash": info.sha256_hash,
             "synopsis": synopsis,
-            "duration_sec": dur,
-            "metadata": {"uploaded_filename": file.filename or safe_name, "bytes": total_bytes},
+            "duration_sec": int(round(info.duration_sec)),
+            "video_codec": info.codec_name,
+            "width": info.width,
+            "height": info.height,
+            "metadata": {"uploaded_filename": file.filename or safe_name, "bytes": total_bytes, "frames": info.frame_count},
         })
-        logger.info(f"Uploaded source video id={media_id} title={title} sha256={digest[:12]} dur={dur}s")
+        logger.info(
+            f"Uploaded source video id={media_id} title={title} {info.width}x{info.height} codec={info.codec_name} dur={info.duration_sec:.1f}s"
+        )
         return {
             "media_id": media_id,
             "title": title,
             "category": resolved_cat,
             "media_format": media_format,
-            "duration_sec": dur,
-            "sha256_hash": digest,
+            "duration_sec": int(round(info.duration_sec)),
+            "width": info.width,
+            "height": info.height,
+            "video_codec": info.codec_name,
+            "sha256_hash": info.sha256_hash,
             "source_video_path": str(dest_path),
         }
 
@@ -354,10 +370,10 @@ def create_app(
                 synopsis=synopsis,
                 media_id=body.media_id,
                 source_video=source_video,
-                allow_synthetic_preview=body.allow_synthetic_preview,
+                aspect_ratio=body.aspect_ratio,
                 simulate_crash_after_chunk=body.simulate_crash_after_chunk,
             )
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
         worker.wake()
@@ -369,6 +385,13 @@ def create_app(
             job = pipeline.retry_or_resume(job_id, enqueue_only=True)
             worker.wake()
             return {"job": job}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str, _: str = Depends(_auth_dep)) -> Dict[str, Any]:
+        try:
+            return {"job": pipeline.cancel_job(job_id)}
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
 

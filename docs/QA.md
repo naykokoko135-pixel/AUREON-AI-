@@ -1,24 +1,26 @@
-# 12-Point E2E QA Plan & Verification Report
+# QA & Verification Matrix — Myanmar Recap Studio
 
-## Automated Test Suites (`tests/`)
-- `test_unit_radar_security.py`: Indian exclusion, live-action vs animation, SHA-256 dedup, HMAC tokens, rate limiter.
-- `test_ai_failover.py`: Gemini -> DeepSeek -> Groq failover chain and hallucination entity/number detection.
-- `test_tts_srt_lufs.py`: Burmese TTS, MP3/WAV, timed SRT, FFmpeg `loudnorm` `-16.0 LUFS` verification.
-- `test_video_render_lowmem.py`: Real FFmpeg 720p MP4 render, `#FFD700` Noto Sans Myanmar burn-in, `ffprobe` validation, `<512 MB` RSS check, crash-at-chunk-2 recovery.
-- `test_telegram_bot.py`: `/start`, `/radar`, `/status`, `/health` command routing & notifications.
-- `test_integration_api.py`: FastAPI auth, radar, jobs, logs, health endpoints.
-- `test_e2e_12point_qa.py`: Automated 12-point E2E acceptance test.
+Results below strictly separate **Mock/Simulated**, **Local (Real FFmpeg/SQLite/Uvicorn)**, **Live API**, and **Production Hosting** verification.
 
-## 12-Point E2E Acceptance Matrix (Verified in Offline Sandbox)
-1. **Zero Legacy Coupling**: Verified (`nexora` absent across all `recap_studio/*.py`) — **PASS**
-2. **Health & Font Check**: Verified `/health` returns `status=ok`, `noto_sans_myanmar=ok` — **PASS**
-3. **Web Dashboard**: Verified `/` returns responsive HTML dashboard — **PASS**
-4. **Authentication & Rate Limit**: Verified 401 on unauthenticated `/api/jobs`, Bearer login, sliding-window rate limiter — **PASS**
-5. **Discovery Radar Filtering**: Verified Indian movie exclusion & live-action rejection — **PASS**
-6. **SHA-256 Deduplication**: Verified duplicate scan rejected with `duplicate_sha256` — **PASS**
-7. **AI Story & Failover + Hallucination**: Verified failover (`test_ai_failover.py`) with mocked provider errors and grounding score `>= 0.7` — **PASS (mocked remote providers; live API keys not tested offline)**
-8. **Burmese TTS & LUFS**: Verified real FFmpeg `loudnorm` (`-16.10 LUFS`, within `-16.0 ± 2.5`) using local synth carrier — **PASS (local synth; external `myvoice` API not tested offline)**
-9. **MP4 / MP3 / SRT Artifacts**: Verified downloadable 720p MP4, MP3, and UTF-8 SRT — **PASS**
-10. **Low-Memory Render (<512 MB)**: Verified real FFmpeg render peaked at `~47.9 MB RSS` — **PASS**
-11. **Crash Recovery & Resume**: Verified simulated crash after chunk 2 resumed and skipped chunks 1–2 — **PASS**
-12. **Telegram Webhook & Dashboard Logs**: Verified webhook `/status` and `/api/logs` — **PASS (local mock sender; live Telegram API not tested offline)**
+## 1. Mock / Simulated Tests — PASS (Mock)
+- **AI Provider Failover (`test_ai_failover.py`)**: Simulated 429 failures on Gemini & DeepSeek; verified automatic failover to Groq and grounding score `>= 0.7`.
+- **Real Metadata Fetcher Parsing (`test_production_blockers_fixed.py`)**: Tested AniList GraphQL, Jikan REST v4, and TVMaze JSON parsers with mocked HTTP responses, plus `feed_unavailable` status when feeds fail.
+- **External `myvoice` Audio Validation (`test_production_blockers_fixed.py`)**: Tested `myvoice_remote_api` with a mocked HTTP WAV response (`is_real_burmese_speech=True`) and confirmed `require_real_speech=True` rejects `non_speech_tone_fallback`.
+- **Telegram Bot Commands (`test_telegram_bot.py`)**: Tested `/start`, `/radar`, `/status`, `/health` with a mock message sender.
+
+## 2. Local Tests (Real FFmpeg, SQLite, Uvicorn & Uploaded Video) — PASS (Local)
+- **Authenticated Video Upload & SHA-256 Dedup (`test_e2e_12point_qa.py`)**: Uploaded real `12s` `1280x720` MP4 via `POST /api/media/upload`, verified SHA-256 duplicate `409 Conflict` rejection.
+- **Story-Matched Real Video Rendering & A/V Sync (`test_phase2_production_local.py`)**: Rendered `720p` H.264/AAC MP4 from real source footage with `Noto Sans Myanmar` `#FFD700` subtitles, `-16.10 LUFS` audio normalization, and A/V sync drift `< 0.75s`.
+- **No Silent Abstract Backgrounds (`test_production_blockers_fixed.py`)**: Verified `POST /api/jobs` returns `400 Bad Request` when no real source video is attached.
+- **Persistent SQLite Worker & Crash Recovery (`test_production_blockers_fixed.py`, `test_video_render_lowmem.py`)**: Verified `BackgroundJobWorker` recovers interrupted `rendering` jobs on startup and completes within `57.45–74.44 MB` RSS (`< 512 MB`).
+- **Telegram Webhook Security (`test_production_blockers_fixed.py`)**: Verified `503` when `TELEGRAM_WEBHOOK_SECRET` is unset, `403` on wrong header, and `200` on valid secret.
+- **Local Production Uvicorn & Secret Hygiene (`test_phase2_production_local.py`)**: Verified `APP_ENV=production` Uvicorn server enforces 401 auth and never leaks API keys into `/api/logs`.
+
+## 3. Live External APIs — NOT RUN (Offline Sandbox / Keys Unset)
+- Live Gemini, DeepSeek, Groq, HuggingFace APIs: **NOT RUN**
+- Live AniList / Jikan / TVMaze network calls: **NOT RUN**
+- Live `myvoice` Burmese speech engine: **NOT RUN**
+- Live Telegram Bot API: **NOT RUN**
+
+## 4. Production Hosting & GitHub Actions CI — NOT RUN (Offline Sandbox)
+- Render live deployment & GitHub Actions remote CI run: **NOT RUN** (awaiting push to GitHub and Render deploy).

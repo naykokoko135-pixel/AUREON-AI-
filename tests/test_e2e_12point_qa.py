@@ -26,7 +26,7 @@ class Test12PointE2EQA(unittest.TestCase):
             admin_username="qa_admin",
             admin_password="qa_password_123",
             telegram_webhook_secret="tg-sec",
-            require_source_video=True,
+            auto_acquire_video=False,
             require_real_speech=False,
         )
         self.source_mp4 = self.base / "e2e_source.mp4"
@@ -137,12 +137,12 @@ class Test12PointE2EQA(unittest.TestCase):
             job = None
             for _ in range(60):
                 st = client.get(f"/api/jobs/{job_id}", headers=headers).json()["job"]
-                if st["status"] in {"completed", "failed"}:
+                if st["status"] in {"COMPLETED", "FAILED"}:
                     job = st
                     break
                 time.sleep(0.25)
             self.assertIsNotNone(job)
-            self.assertEqual(job["status"], "completed")
+            self.assertEqual(job["status"], "COMPLETED")
             self.assertEqual(job["is_synthetic_preview"], 0)
             self.assertGreaterEqual(job["hallucination_score"], 0.7)
 

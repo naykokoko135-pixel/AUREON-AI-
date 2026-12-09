@@ -76,7 +76,7 @@ async function uploadSourceVideo() {
   const statusEl = document.getElementById("uploadStatus");
 
   if (!fileInput.files.length || !title || !synopsis) {
-    statusEl.textContent = "Select a video file and enter title + synopsis.";
+    statusEl.textContent = "Select a real video file and enter title + synopsis.";
     return;
   }
 
@@ -87,14 +87,14 @@ async function uploadSourceVideo() {
   fd.append("origin_country", origin_country);
   fd.append("synopsis", synopsis);
 
-  statusEl.textContent = "Uploading and computing SHA-256...";
+  statusEl.textContent = "Uploading & validating video stream via ffprobe...";
   const res = await apiFetch("/api/media/upload", { method: "POST", body: fd });
   const data = await res.json();
   if (!res.ok) {
-    statusEl.textContent = `Upload failed: ${data.detail || res.status}`;
+    statusEl.textContent = `Upload rejected: ${data.detail || res.status}`;
     return;
   }
-  statusEl.textContent = `Uploaded media #${data.media_id} (${data.duration_sec}s, SHA256:${data.sha256_hash.slice(0, 10)}).`;
+  statusEl.textContent = `Verified #${data.media_id}: ${data.width}x${data.height} (${data.video_codec}, ${data.duration_sec}s, SHA256:${data.sha256_hash.slice(0, 10)}).`;
   await refreshAll();
 }
 
@@ -108,15 +108,16 @@ async function loadMedia() {
   }
   container.innerHTML = data.items.map(item => `
     <div class="item-row">
-      <div>
+      <div style="flex:1; min-width:220px;">
         <strong>${item.title}</strong>
         <div class="item-meta">
           ${item.category} • ${item.media_format} • ${item.origin_country} •
-          ${item.source_video_path ? "Source Video Ready" : "Metadata Only"} •
-          SHA256:${item.sha256_hash.slice(0, 10)}
+          ${item.width ? `${item.width}x${item.height} ${item.video_codec} • ` : ""}
+          ${item.duration_sec}s • SHA256:${item.sha256_hash.slice(0, 10)}
         </div>
+        ${item.source_video_path ? `<video controls preload="metadata" style="width:100%;max-width:280px;margin-top:6px;border-radius:6px;" src="/api/media/${item.id}/video"></video>` : ""}
       </div>
-      ${item.source_video_path ? `<button class="btn btn-secondary" onclick="runMediaJob(${item.id})">Enqueue Recap</button>` : `<span class="badge badge-muted">Upload Video Required</span>`}
+      <button class="btn btn-primary" onclick="runMediaJob(${item.id})">Enqueue Recap</button>
     </div>
   `).join("");
 }
@@ -130,24 +131,35 @@ async function loadJobs() {
     return;
   }
   container.innerHTML = data.jobs.map(job => {
-    const cls = job.status === "completed" ? "badge-ok" : (job.status === "failed" ? "badge-fail" : "badge-warn");
+    const cls = job.status === "COMPLETED" ? "badge-ok" : (job.status === "FAILED" || job.status === "CANCELLED" ? "badge-fail" : "badge-warn");
     const speechLabel = job.is_real_burmese_speech ? "Real Burmese Speech" : (job.tts_engine_used || "pending");
+    let provSummary = "";
+    try {
+      const prov = JSON.parse(job.clip_provenance_json || "[]");
+      if (prov.length) {
+        provSummary = "Clips: " + prov.map(p => `[${p.source_start_sec}s-${p.source_end_sec}s]`).join(" ");
+      }
+    } catch {}
     return `
       <div class="item-row">
-        <div>
+        <div style="flex:1; min-width:260px;">
           <strong>${job.title}</strong> <span class="badge ${cls}">${job.status}</span>
           <div class="item-meta">
-            ${job.id} • AI: ${job.ai_provider_used || "-"} • Speech: ${speechLabel} •
+            ${job.id} (${job.aspect_ratio || "16:9"}) • AI: ${job.ai_provider_used || "-"} • Speech: ${speechLabel} •
             LUFS: ${job.lufs_integrated != null ? job.lufs_integrated.toFixed(1) : "-"} •
             Chunks: ${job.completed_chunks}/${job.total_chunks} • RAM: ${job.peak_ram_mb || 0} MB
           </div>
+          ${job.source_search_status ? `<div class="item-meta">Source: ${job.source_search_status}</div>` : ""}
+          ${provSummary ? `<div class="item-meta">${provSummary}</div>` : ""}
           ${job.error_message ? `<div class="error-text">${job.error_message}</div>` : ""}
+          ${job.video_path ? `<video controls preload="metadata" style="width:100%;max-width:340px;margin-top:8px;border-radius:6px;" src="/api/jobs/${job.id}/artifact/video"></video>` : ""}
         </div>
         <div class="item-actions">
           ${job.video_path ? `<a class="btn btn-primary" href="/api/jobs/${job.id}/artifact/video" target="_blank">720p MP4</a>` : ""}
           ${job.audio_path ? `<a class="btn btn-secondary" href="/api/jobs/${job.id}/artifact/audio" target="_blank">MP3</a>` : ""}
           ${job.srt_path ? `<a class="btn btn-secondary" href="/api/jobs/${job.id}/artifact/srt" target="_blank">SRT</a>` : ""}
-          ${job.status === "failed" ? `<button class="btn btn-secondary" onclick="retryJob('${job.id}')">Resume/Retry</button>` : ""}
+          ${job.status === "FAILED" || job.status === "RETRYING_SOURCE" ? `<button class="btn btn-secondary" onclick="retryJob('${job.id}')">Retry Now</button>` : ""}
+          ${job.status !== "COMPLETED" && job.status !== "CANCELLED" ? `<button class="btn btn-ghost" onclick="cancelJob('${job.id}')">Cancel</button>` : ""}
         </div>
       </div>
     `;
@@ -175,9 +187,10 @@ async function runRadar() {
 }
 
 async function runMediaJob(mediaId) {
+  const aspect_ratio = document.getElementById("jobAspectRatio").value;
   const res = await apiFetch("/api/jobs", {
     method: "POST",
-    body: JSON.stringify({ media_id: mediaId }),
+    body: JSON.stringify({ media_id: mediaId, aspect_ratio }),
   });
   if (!res.ok) {
     const err = await res.json();
@@ -188,6 +201,11 @@ async function runMediaJob(mediaId) {
 
 async function retryJob(jobId) {
   await apiFetch(`/api/jobs/${jobId}/retry`, { method: "POST" });
+  await refreshAll();
+}
+
+async function cancelJob(jobId) {
+  await apiFetch(`/api/jobs/${jobId}/cancel`, { method: "POST" });
   await refreshAll();
 }
 

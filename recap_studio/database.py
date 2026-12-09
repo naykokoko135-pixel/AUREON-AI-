@@ -73,8 +73,8 @@ class Database:
             cur = conn.execute(
                 """
                 INSERT INTO media_items
-                (title, category, media_format, origin_country, language, source_url, source_video_path, sha256_hash, synopsis, duration_sec, metadata_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (title, category, media_format, origin_country, language, source_url, source_video_path, sha256_hash, synopsis, duration_sec, video_codec, width, height, metadata_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item["title"],
@@ -87,6 +87,9 @@ class Database:
                     item["sha256_hash"],
                     item["synopsis"],
                     int(item.get("duration_sec", 0)),
+                    item.get("video_codec", ""),
+                    int(item.get("width", 0)),
+                    int(item.get("height", 0)),
                     json.dumps(item.get("metadata", {}), ensure_ascii=False),
                     utc_now(),
                 ),
@@ -126,6 +129,7 @@ class Database:
         title: str,
         media_id: int | None = None,
         source_video_path: str = "",
+        aspect_ratio: str = "16:9",
         checkpoint_data: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         now = utc_now()
@@ -134,21 +138,31 @@ class Database:
             conn.execute(
                 """
                 INSERT INTO recap_jobs
-                (id, media_id, title, status, current_stage, source_video_path, checkpoint_json, created_at, updated_at)
-                VALUES (?, ?, ?, 'queued', 'queued', ?, ?, ?, ?)
+                (id, media_id, title, status, current_stage, source_video_path, aspect_ratio, checkpoint_json, created_at, updated_at)
+                VALUES (?, ?, ?, 'QUEUED', 'QUEUED', ?, ?, ?, ?, ?)
                 """,
-                (job_id, media_id, title, source_video_path, ckpt, now, now),
+                (job_id, media_id, title, source_video_path, aspect_ratio, ckpt, now, now),
             )
-        self.add_job_event(job_id, "queued", "queued", "Job enqueued in SQLite worker queue")
+        self.add_job_event(job_id, "QUEUED", "QUEUED", "Job enqueued in SQLite worker queue")
         return self.get_job(job_id)  # type: ignore
 
     def claim_next_queued_job(self, worker_id: str) -> Optional[Dict[str, Any]]:
-        """Atomically claim the oldest queued job for a background worker."""
+        """Atomically claim the oldest QUEUED or due RETRYING_SOURCE job."""
         now = utc_now()
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT id FROM recap_jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
+                """
+                SELECT id FROM recap_jobs
+                WHERE cancelled = 0
+                  AND (
+                    status = 'QUEUED'
+                    OR (status = 'RETRYING_SOURCE' AND (next_retry_at = '' OR next_retry_at <= ?))
+                  )
+                ORDER BY created_at ASC
+                LIMIT 1
+                """,
+                (now,),
             ).fetchone()
             if not row:
                 return None
@@ -156,8 +170,8 @@ class Database:
             cur = conn.execute(
                 """
                 UPDATE recap_jobs
-                SET status = 'claimed', current_stage = 'claimed', worker_id = ?, updated_at = ?
-                WHERE id = ? AND status = 'queued'
+                SET status = 'CLAIMED', current_stage = 'CLAIMED', worker_id = ?, updated_at = ?
+                WHERE id = ? AND status IN ('QUEUED', 'RETRYING_SOURCE') AND cancelled = 0
                 """,
                 (worker_id, now, job_id),
             )
@@ -217,6 +231,13 @@ class Database:
         """Return jobs interrupted mid-flight (for crash recovery)."""
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM recap_jobs WHERE status IN ('claimed', 'ai_scripting', 'tts_generating', 'rendering')"
+                """
+                SELECT * FROM recap_jobs
+                WHERE cancelled = 0
+                  AND status IN (
+                    'CLAIMED', 'SEARCHING_VIDEO', 'DOWNLOADING_VIDEO', 'VERIFYING_VIDEO',
+                    'ANALYZING_STORY', 'MATCHING_CLIPS', 'GENERATING_VOICE', 'RENDERING'
+                  )
+                """
             ).fetchall()
             return [dict(r) for r in rows]

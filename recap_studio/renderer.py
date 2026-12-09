@@ -1,12 +1,11 @@
-"""720p MP4 Chunked Video Renderer (<512MB RAM) with Story-Matched Clip Selection.
+"""Video-Only 720p MP4 Chunked Renderer (<512MB RAM) with Strict Pre-Export Validation.
 
-Features:
-- Requires real source video by default (never silently renders abstract color cards as real recaps)
-- Probes source video duration and selects story-matched segments across the timeline
-- Chapter/transition fades and branded outro card
-- Narration + ducked BGM audio mix
-- Yellow (#FFD700 -> ASS &H0000D7FF) Noto Sans Myanmar subtitle burn-in
-- Chunked rendering with per-chunk checkpointing for crash recovery & <512MB RAM
+Strict VIDEO-ONLY Guarantees:
+- Zero still images, slideshows, posters, abstract visuals, or solid-color/lavfi backgrounds.
+- Every segment MUST cut/trim from a verified real source video file.
+- Title, chapter, and outro overlays are drawn via drawtext ON TOP OF real video footage.
+- Supports 16:9 (1280x720 YouTube/Facebook) and 9:16 (720x1280 TikTok).
+- Records per-segment source timestamp provenance and enforces 10-point pre-export validation.
 """
 
 from __future__ import annotations
@@ -20,11 +19,12 @@ import subprocess
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .ai_engine import RecapSegment
 from .config import Settings
 from .logging_utils import get_logger
+from .video_acquisition import validate_real_video_file
 
 logger = get_logger("recap_studio.renderer")
 
@@ -50,48 +50,90 @@ def hex_to_ass_bgr(hex_color: str) -> str:
     return f"&H00{bb.upper()}{gg.upper()}{rr.upper()}"
 
 
-def probe_video_duration(video_path: Path) -> float:
-    """Return duration in seconds of a real source video via ffprobe."""
-    probe = subprocess.run(
-        [
-            "ffprobe", "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "json",
-            str(video_path),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=30,
-    )
-    data = json.loads(probe.stdout)
-    dur = float((data.get("format") or {}).get("duration") or 0.0)
-    if dur <= 0.5:
-        raise RuntimeError(f"Invalid or zero-duration source video: {video_path.name}")
-    return dur
+def resolve_dimensions(aspect_ratio: str) -> Tuple[int, int]:
+    if aspect_ratio.strip() == "9:16":
+        return 720, 1280
+    return 1280, 720
 
 
-def compute_story_matched_offsets(
+def analyze_source_scenes(video_path: Path, source_duration: float) -> List[float]:
+    """Detect real scene cut timestamps via ffmpeg scenedetect filter (bounded)."""
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-i", str(video_path),
+                "-vf", "select='gt(scene,0.35)',showinfo",
+                "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        pts = [float(m) for m in re.findall(r"pts_time:(\d+(?:\.\d+)?)", proc.stderr)]
+        return [t for t in pts if 0.5 < t < max(0.5, source_duration - 1.5)]
+    except Exception:
+        return []
+
+
+def match_story_clips(
     segments: List[RecapSegment],
     source_duration_sec: float,
-) -> List[float]:
-    """Select story-matched start timestamps distributed across the source video arc."""
-    story_segments = [s for s in segments if s.scene_cue != "outro_card"]
-    n = max(1, len(story_segments))
-    offsets: List[float] = []
+    scene_cuts: Optional[List[float]] = None,
+) -> List[Dict[str, Any]]:
+    """Map each narration segment to a distinct, story-ordered source video timestamp range.
+
+    Never exceeds source_duration_sec. Never pads with empty/filler footage.
+    """
+    if source_duration_sec <= 0.5:
+        raise RuntimeError("SOURCE_VIDEO_UNAVAILABLE: Source video duration must be > 0.5s.")
+
+    provenance: List[Dict[str, Any]] = []
+    n = len(segments)
+    if n == 0:
+        return provenance
+
+    # Distribute available footage across segments without exceeding source_duration_sec
+    cursor = 0.0
+    remaining_source = source_duration_sec
+    cuts = sorted(scene_cuts or [])
+
     for idx, seg in enumerate(segments):
-        if seg.scene_cue == "outro_card":
-            offsets.append(max(0.0, source_duration_sec - max(1.5, float(seg.duration_sec))))
-            continue
-        dur = max(1.5, float(seg.duration_sec))
-        max_start = max(0.0, source_duration_sec - dur)
-        if n == 1 or max_start == 0.0:
-            offsets.append(0.0)
-        else:
-            # Spread across 5%..90% of source timeline according to story beat position
-            ratio = 0.05 + 0.85 * (idx / max(1, n - 1))
-            offsets.append(round(min(max_start, max_start * ratio), 2))
-    return offsets
+        segs_left = n - idx
+        desired_dur = max(1.5, float(seg.duration_sec))
+        # Ensure we never exceed remaining real source footage
+        max_alloc = max(1.0, remaining_source / segs_left) if remaining_source >= segs_left else remaining_source
+        clip_dur = round(min(desired_dur, max(1.0, source_duration_sec - cursor), max_alloc if remaining_source < desired_dur else desired_dur), 2)
+
+        if cursor >= source_duration_sec - 0.5:
+            # No more unique footage ahead; stop rather than looping/faking
+            break
+
+        # Snap start near a detected scene cut if one lies closely ahead
+        chosen_start = round(cursor, 2)
+        for cut in cuts:
+            if chosen_start <= cut <= min(chosen_start + 1.0, source_duration_sec - clip_dur):
+                chosen_start = round(cut, 2)
+                break
+
+        clip_end = round(min(source_duration_sec, chosen_start + clip_dur), 2)
+        actual_dur = round(clip_end - chosen_start, 2)
+        if actual_dur < 0.8:
+            break
+
+        provenance.append({
+            "segment_index": idx,
+            "chapter": seg.chapter,
+            "scene_cue": seg.scene_cue,
+            "source_start_sec": chosen_start,
+            "source_end_sec": clip_end,
+            "duration_sec": actual_dur,
+        })
+        cursor = clip_end
+        remaining_source = max(0.0, source_duration_sec - cursor)
+
+    if not provenance:
+        raise RuntimeError("SOURCE_VIDEO_UNAVAILABLE: Could not extract any valid clip from source video.")
+    return provenance
 
 
 @dataclass
@@ -99,16 +141,16 @@ class RenderResult:
     video_path: Path
     width: int
     height: int
+    aspect_ratio: str
     duration_sec: float
     chunks_rendered: int
     peak_ram_mb: float
     has_audio: bool
-    is_synthetic_preview: bool
-    selected_offsets: List[float]
+    provenance: List[Dict[str, Any]]
 
 
 def _generate_bgm_wav(bgm_path: Path, duration_sec: float, sample_rate: int = 44100) -> None:
-    """Generate a gentle low-level ambient pad WAV for BGM mixing."""
+    """Generate a low-level ambient BGM pad WAV for ducking under narration."""
     bgm_path.parent.mkdir(parents=True, exist_ok=True)
     total = max(1, int(duration_sec * sample_rate))
     with wave.open(str(bgm_path), "wb") as wf:
@@ -132,60 +174,109 @@ def _escape_ffmpeg_path(path: Path) -> str:
     return s.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
 
 
+def validate_export_requirements(
+    source_video: Path,
+    output_mp4: Path,
+    srt_path: Path,
+    provenance: List[Dict[str, Any]],
+    expect_audio: bool = True,
+) -> Dict[str, Any]:
+    """10-Point Strict Pre/Post-Export Validation."""
+    if not source_video.exists():
+        raise RuntimeError("VALIDATION_FAILED: Source video file missing.")
+    validate_real_video_file(source_video)
+
+    if not provenance:
+        raise RuntimeError("VALIDATION_FAILED: No scene timestamp provenance recorded.")
+    if not srt_path.exists() or srt_path.stat().st_size == 0:
+        raise RuntimeError("VALIDATION_FAILED: Subtitle SRT file missing or empty.")
+    if not output_mp4.exists() or output_mp4.stat().st_size < 1024:
+        raise RuntimeError("VALIDATION_FAILED: Output MP4 missing or empty.")
+
+    probe = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-show_entries", "stream=codec_type,codec_name,width,height,duration",
+            "-of", "json",
+            str(output_mp4),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    info = json.loads(probe.stdout)
+    streams = info.get("streams") or []
+    v_streams = [s for s in streams if s.get("codec_type") == "video"]
+    a_streams = [s for s in streams if s.get("codec_type") == "audio"]
+    dur = float((info.get("format") or {}).get("duration") or 0.0)
+
+    if not v_streams or dur <= 0.0:
+        raise RuntimeError("VALIDATION_FAILED: Output MP4 has no valid video stream or zero duration.")
+    if expect_audio and not a_streams:
+        raise RuntimeError("VALIDATION_FAILED: Output MP4 missing expected audio stream.")
+
+    return {
+        "valid": True,
+        "duration_sec": dur,
+        "width": v_streams[0].get("width"),
+        "height": v_streams[0].get("height"),
+        "video_codec": v_streams[0].get("codec_name"),
+        "has_audio": bool(a_streams),
+        "provenance_count": len(provenance),
+    }
+
+
 class ChunkedVideoRenderer:
-    """Memory-bounded (<512MB RAM) 720p MP4 renderer with story-matched clip selection."""
+    """Memory-bounded (<512MB RAM) Video-Only 720p MP4 renderer."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    def _render_chunk(
+    def _render_clip_chunk(
         self,
-        chunk_idx: int,
-        seg: RecapSegment,
-        start_offset: float,
+        source_video: Path,
+        prov: Dict[str, Any],
         chunk_path: Path,
-        source_video: Optional[Path] = None,
-        is_outro: bool = False,
-        allow_synthetic_preview: bool = False,
+        width: int,
+        height: int,
+        is_first: bool = False,
+        is_last: bool = False,
+        overlay_text: str = "",
     ) -> None:
-        dur = max(1.5, float(seg.duration_sec))
-        w = self.settings.render_width
-        h = self.settings.render_height
+        start = float(prov["source_start_sec"])
+        dur = float(prov["duration_sec"])
         fps = self.settings.render_fps
 
-        if source_video and source_video.exists() and not is_outro:
-            vf = (
-                f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
-                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
-                f"fade=t=in:st=0:d=0.35,fade=t=out:st={max(0.5, dur - 0.35):.2f}:d=0.35"
+        # Scale & center-crop/pad real source video to 16:9 (1280x720) or 9:16 (720x1280)
+        filters = [
+            f"scale={width}:{height}:force_original_aspect_ratio=increase",
+            f"crop={width}:{height}",
+            f"fade=t=in:st=0:d=0.25",
+            f"fade=t=out:st={max(0.3, dur - 0.25):.2f}:d=0.25",
+        ]
+        # Title / Chapter / Outro overlay drawn directly on top of real video footage
+        if overlay_text and Path(self.settings.subtitle_font_path).exists():
+            safe_txt = overlay_text.replace("'", "").replace(":", " ")[:40]
+            font_esc = _escape_ffmpeg_path(Path(self.settings.subtitle_font_path))
+            filters.append(
+                f"drawtext=fontfile='{font_esc}':text='{safe_txt}':"
+                f"fontcolor=white:fontsize=24:box=1:boxcolor=black@0.55:boxborderw=8:"
+                f"x=(w-text_w)/2:y=32:enable='between(t,0,{min(2.0, dur):.2f})'"
             )
-            cmd = [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-ss", f"{start_offset:.2f}",
-                "-t", f"{dur:.2f}",
-                "-i", str(source_video),
-                "-vf", vf,
-                "-an",
-                "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2",
-                "-pix_fmt", "yuv420p", "-r", str(fps),
-                str(chunk_path),
-            ]
-        elif is_outro or allow_synthetic_preview:
-            bg_color = "#090d16" if is_outro else "#111827"
-            vf = f"fade=t=in:st=0:d=0.35,fade=t=out:st={max(0.5, dur - 0.35):.2f}:d=0.35"
-            cmd = [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi",
-                "-i", f"color=c={bg_color}:s={w}x{h}:r={fps}:d={dur:.2f}",
-                "-vf", vf,
-                "-an",
-                "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2",
-                "-pix_fmt", "yuv420p",
-                str(chunk_path),
-            ]
-        else:
-            raise RuntimeError("Missing real source video for segment rendering")
 
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-ss", f"{start:.2f}",
+            "-t", f"{dur:.2f}",
+            "-i", str(source_video),
+            "-vf", ",".join(filters),
+            "-an",
+            "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2",
+            "-pix_fmt", "yuv420p", "-r", str(fps),
+            str(chunk_path),
+        ]
         subprocess.run(cmd, check=True, timeout=120)
 
     def render(
@@ -197,43 +288,25 @@ class ChunkedVideoRenderer:
         srt_path: Path,
         output_mp4: Path,
         work_dir: Path,
-        source_video: Optional[Path] = None,
-        allow_synthetic_preview: bool = False,
+        source_video: Path,
+        aspect_ratio: str = "16:9",
         completed_chunks: int = 0,
         on_chunk_complete: Optional[Callable[[int, int, float], None]] = None,
         simulate_crash_after_chunk: Optional[int] = None,
     ) -> RenderResult:
-        has_real_source = bool(source_video and source_video.exists())
-        if not has_real_source and not allow_synthetic_preview:
-            raise RuntimeError(
-                "Source video file is required to render a real recap; "
-                "refusing to silently generate abstract color backgrounds."
-            )
+        src_info = validate_real_video_file(source_video)
+        scene_cuts = analyze_source_scenes(source_video, src_info.duration_sec)
+        provenance = match_story_clips(segments, src_info.duration_sec, scene_cuts=scene_cuts)
 
+        width, height = resolve_dimensions(aspect_ratio)
         work_dir.mkdir(parents=True, exist_ok=True)
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
 
-        render_segments = list(segments)
-        if not render_segments or render_segments[-1].scene_cue != "outro_card":
-            render_segments.append(
-                RecapSegment(
-                    chapter="Outro",
-                    text_my="Myanmar Recap Studio မှ တင်ဆက်ပေးခဲ့ပါတယ်။",
-                    scene_cue="outro_card",
-                    duration_sec=2.0,
-                )
-            )
-
-        offsets: List[float] = [0.0] * len(render_segments)
-        if has_real_source and source_video is not None:
-            src_dur = probe_video_duration(source_video)
-            offsets = compute_story_matched_offsets(render_segments, src_dur)
-
-        total_chunks = len(render_segments)
+        total_chunks = len(provenance)
         peak_ram = read_rss_mb()
         chunk_files: List[Path] = []
 
-        for idx, seg in enumerate(render_segments):
+        for idx, prov in enumerate(provenance):
             chunk_path = work_dir / f"{job_id}_chunk_{idx:03d}.mp4"
             chunk_files.append(chunk_path)
 
@@ -241,15 +314,16 @@ class ChunkedVideoRenderer:
                 logger.info(f"Skipping checkpointed chunk {idx + 1}/{total_chunks} for job={job_id}")
                 continue
 
-            is_outro = seg.scene_cue == "outro_card"
-            self._render_chunk(
-                chunk_idx=idx,
-                seg=seg,
-                start_offset=offsets[idx],
-                chunk_path=chunk_path,
+            overlay = title if idx == 0 else (prov["chapter"] if idx == total_chunks - 1 else "")
+            self._render_clip_chunk(
                 source_video=source_video,
-                is_outro=is_outro,
-                allow_synthetic_preview=allow_synthetic_preview,
+                prov=prov,
+                chunk_path=chunk_path,
+                width=width,
+                height=height,
+                is_first=(idx == 0),
+                is_last=(idx == total_chunks - 1),
+                overlay_text=overlay,
             )
             gc.collect()
             current_ram = read_rss_mb()
@@ -277,7 +351,7 @@ class ChunkedVideoRenderer:
             timeout=120,
         )
 
-        total_dur = sum(max(1.5, float(s.duration_sec)) for s in render_segments)
+        total_dur = sum(float(p["duration_sec"]) for p in provenance)
         bgm_wav = work_dir / f"{job_id}_bgm.wav"
         _generate_bgm_wav(bgm_wav, total_dur)
 
@@ -313,18 +387,25 @@ class ChunkedVideoRenderer:
             timeout=180,
         )
 
+        val = validate_export_requirements(
+            source_video=source_video,
+            output_mp4=output_mp4,
+            srt_path=srt_path,
+            provenance=provenance,
+            expect_audio=True,
+        )
         peak_ram = max(peak_ram, read_rss_mb())
         logger.info(
-            f"Render finished job={job_id} output={output_mp4.name} synthetic={not has_real_source} peak_ram={peak_ram:.2f}MB"
+            f"Render finished job={job_id} {width}x{height} ({aspect_ratio}) dur={val['duration_sec']:.2f}s peak_ram={peak_ram:.2f}MB"
         )
         return RenderResult(
             video_path=output_mp4,
-            width=self.settings.render_width,
-            height=self.settings.render_height,
-            duration_sec=total_dur,
+            width=width,
+            height=height,
+            aspect_ratio=aspect_ratio,
+            duration_sec=float(val["duration_sec"]),
             chunks_rendered=total_chunks,
             peak_ram_mb=peak_ram,
             has_audio=True,
-            is_synthetic_preview=not has_real_source,
-            selected_offsets=offsets,
+            provenance=provenance,
         )

@@ -58,6 +58,13 @@ class Settings:
     rate_limit_requests: int = field(default_factory=lambda: _env_int("RATE_LIMIT_REQUESTS", 120))
     rate_limit_window_sec: int = field(default_factory=lambda: _env_int("RATE_LIMIT_WINDOW_SEC", 60))
 
+    # Background Worker & Production Strictness
+    worker_concurrency: int = field(default_factory=lambda: _env_int("WORKER_CONCURRENCY", 1))
+    worker_poll_interval_sec: float = field(default_factory=lambda: _env_float("WORKER_POLL_INTERVAL_SEC", 0.5))
+    require_source_video: bool = field(default_factory=lambda: _env_bool("REQUIRE_SOURCE_VIDEO", True))
+    require_real_speech: bool = field(default_factory=lambda: _env_bool("REQUIRE_REAL_SPEECH", False))
+    radar_timeout_sec: float = field(default_factory=lambda: _env_float("RADAR_TIMEOUT_SEC", 15.0))
+
     # AI Provider Keys (Free / No Credit Card tiers supported)
     gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
     deepseek_api_key: str = field(default_factory=lambda: os.getenv("DEEPSEEK_API_KEY", ""))

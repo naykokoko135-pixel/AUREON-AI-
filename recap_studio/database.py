@@ -1,4 +1,4 @@
-"""SQLite database layer with automatic migration runner and job state persistence."""
+"""SQLite database layer with automatic migration runner, job queue claiming, and checkpointing."""
 
 from __future__ import annotations
 
@@ -73,8 +73,8 @@ class Database:
             cur = conn.execute(
                 """
                 INSERT INTO media_items
-                (title, category, media_format, origin_country, language, source_url, sha256_hash, synopsis, duration_sec, metadata_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (title, category, media_format, origin_country, language, source_url, source_video_path, sha256_hash, synopsis, duration_sec, metadata_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item["title"],
@@ -83,6 +83,7 @@ class Database:
                     item["origin_country"],
                     item["language"],
                     item.get("source_url", ""),
+                    item.get("source_video_path", ""),
                     item["sha256_hash"],
                     item["synopsis"],
                     int(item.get("duration_sec", 0)),
@@ -91,6 +92,11 @@ class Database:
                 ),
             )
             return int(cur.lastrowid)
+
+    def get_media_item(self, media_id: int) -> Optional[Dict[str, Any]]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM media_items WHERE id = ?", (media_id,)).fetchone()
+            return dict(row) if row else None
 
     def get_media_by_sha256(self, sha256_hash: str) -> Optional[Dict[str, Any]]:
         with self.connect() as conn:
@@ -114,19 +120,51 @@ class Database:
             return [dict(r) for r in rows]
 
     # --- Recap Jobs ---
-    def create_job(self, job_id: str, title: str, media_id: int | None = None) -> Dict[str, Any]:
+    def create_job(
+        self,
+        job_id: str,
+        title: str,
+        media_id: int | None = None,
+        source_video_path: str = "",
+        checkpoint_data: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         now = utc_now()
+        ckpt = json.dumps(checkpoint_data or {}, ensure_ascii=False)
         with self.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO recap_jobs
-                (id, media_id, title, status, current_stage, created_at, updated_at)
-                VALUES (?, ?, ?, 'queued', 'queued', ?, ?)
+                (id, media_id, title, status, current_stage, source_video_path, checkpoint_json, created_at, updated_at)
+                VALUES (?, ?, ?, 'queued', 'queued', ?, ?, ?, ?)
                 """,
-                (job_id, media_id, title, now, now),
+                (job_id, media_id, title, source_video_path, ckpt, now, now),
             )
-        self.add_job_event(job_id, "queued", "queued", "Job created in queue")
+        self.add_job_event(job_id, "queued", "queued", "Job enqueued in SQLite worker queue")
         return self.get_job(job_id)  # type: ignore
+
+    def claim_next_queued_job(self, worker_id: str) -> Optional[Dict[str, Any]]:
+        """Atomically claim the oldest queued job for a background worker."""
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id FROM recap_jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            job_id = row["id"]
+            cur = conn.execute(
+                """
+                UPDATE recap_jobs
+                SET status = 'claimed', current_stage = 'claimed', worker_id = ?, updated_at = ?
+                WHERE id = ? AND status = 'queued'
+                """,
+                (worker_id, now, job_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            claimed = conn.execute("SELECT * FROM recap_jobs WHERE id = ?", (job_id,)).fetchone()
+            return dict(claimed) if claimed else None
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         with self.connect() as conn:
@@ -179,6 +217,6 @@ class Database:
         """Return jobs interrupted mid-flight (for crash recovery)."""
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM recap_jobs WHERE status IN ('ai_scripting', 'tts_generating', 'rendering')"
+                "SELECT * FROM recap_jobs WHERE status IN ('claimed', 'ai_scripting', 'tts_generating', 'rendering')"
             ).fetchall()
             return [dict(r) for r in rows]

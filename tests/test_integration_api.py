@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from recap_studio.config import Settings
 from recap_studio.main import create_app
+from recap_studio.radar import DiscoveryCandidate, DiscoveryRadar
 
 
 class TestIntegrationAPI(unittest.TestCase):
@@ -31,27 +32,41 @@ class TestIntegrationAPI(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_auth_radar_jobs_logs_and_rate_limit(self) -> None:
-        # 1. Health is public
         h = self.client.get("/health")
         self.assertEqual(h.status_code, 200)
         self.assertEqual(h.json()["status"], "ok")
 
-        # 2. Protected route rejects unauthenticated
         unauth = self.client.get("/api/jobs")
         self.assertEqual(unauth.status_code, 401)
 
-        # 3. Login succeeds
         login = self.client.post("/api/auth/login", json={"username": "admin", "password": "secret-pass"})
         self.assertEqual(login.status_code, 200)
-        token = login.json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-        # 4. Radar scan
-        scan = self.client.post("/api/radar/scan", headers=headers)
+        # Explicitly pass candidate metadata (no silent demo catalog)
+        candidates = [
+            {
+                "title": "Skyward Lanterns",
+                "category": "anime",
+                "origin_country": "JP",
+                "language": "ja",
+                "synopsis": "A young courier discovers a star-compass.",
+                "tags": ["anime"],
+            },
+            {
+                "title": "Mumbai Express Hero",
+                "category": "international_movie",
+                "origin_country": "IN",
+                "language": "hi",
+                "synopsis": "A Bollywood action film.",
+                "tags": ["bollywood"],
+            },
+        ]
+        scan = self.client.post("/api/radar/scan", headers=headers, json=candidates)
         self.assertEqual(scan.status_code, 200)
-        self.assertGreaterEqual(scan.json()["accepted_count"], 4)
+        self.assertEqual(scan.json()["accepted_count"], 1)
+        self.assertEqual(scan.json()["rejected_count"], 1)
 
-        # 5. Dashboard logs
         logs = self.client.get("/api/logs", headers=headers)
         self.assertEqual(logs.status_code, 200)
         self.assertGreater(len(logs.json()["logs"]), 0)

@@ -24,7 +24,7 @@
   <main class="container">
     <section id="loginCard" class="card auth-card hidden">
       <h2>Studio Sign In</h2>
-      <p class="muted">Sign in to manage Discovery Radar, AI Recap Jobs, and 720p Rendering.</p>
+      <p class="muted">Sign in to upload source videos, run Discovery Radar, and manage 720p Recap Jobs.</p>
       <div class="form-row">
         <input id="loginUser" type="text" placeholder="Username" value="admin" />
         <input id="loginPass" type="password" placeholder="Password" />
@@ -34,7 +34,6 @@
     </section>
 
     <div id="dashboardContent" class="grid hidden">
-      <!-- Health & Metrics -->
       <section class="card span-2">
         <div class="card-header">
           <h2>System Health &amp; Resource Monitor</h2>
@@ -43,37 +42,38 @@
         <div id="healthGrid" class="stats-grid"></div>
       </section>
 
-      <!-- Discovery Radar -->
       <section class="card">
         <div class="card-header">
-          <h2>Discovery Radar</h2>
-          <button class="btn btn-primary" onclick="runRadar()">Scan Free Catalog</button>
+          <h2>Upload Source Video</h2>
         </div>
-        <p class="muted">Anime, 3D Animation, Cartoon, Donghua, International Movies (Indian excluded, SHA-256 dedup).</p>
-        <div id="radarSummary" class="notice hidden"></div>
-        <div id="mediaList" class="list-container"></div>
-      </section>
-
-      <!-- Create Custom Recap Job -->
-      <section class="card">
-        <div class="card-header">
-          <h2>Quick Recap Job</h2>
-        </div>
+        <p class="muted">Upload real MP4/MKV source footage for story-matched Burmese recap rendering.</p>
         <div class="stack">
-          <input id="jobTitle" type="text" placeholder="Title (e.g. Skyward Lanterns)" />
-          <select id="jobCategory">
+          <input id="uploadFile" type="file" accept="video/*" />
+          <input id="uploadTitle" type="text" placeholder="Title (e.g. Skyward Lanterns)" />
+          <select id="uploadCategory">
             <option value="anime">Anime</option>
             <option value="3d_animation">3D Animation</option>
             <option value="cartoon">Cartoon</option>
             <option value="donghua">Donghua</option>
             <option value="international_movie">International Movie</option>
           </select>
-          <textarea id="jobSynopsis" rows="3" placeholder="Enter grounded story synopsis..."></textarea>
-          <button class="btn btn-primary" onclick="createCustomJob()">Generate Burmese Recap &amp; 720p MP4</button>
+          <input id="uploadCountry" type="text" placeholder="Origin Country (e.g. JP, CN, US)" value="JP" />
+          <textarea id="uploadSynopsis" rows="3" placeholder="Grounded story synopsis..."></textarea>
+          <button class="btn btn-primary" onclick="uploadSourceVideo()">Upload &amp; Register Video</button>
+          <p id="uploadStatus" class="muted"></p>
         </div>
       </section>
 
-      <!-- Jobs Queue & Artifacts -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Discovery Radar (Live Feeds)</h2>
+          <button class="btn btn-primary" onclick="runRadar()">Scan AniList / Jikan / TVMaze</button>
+        </div>
+        <p class="muted">Live public metadata feeds (Indian excluded, live-action/animation classified, SHA-256 dedup).</p>
+        <div id="radarSummary" class="notice hidden"></div>
+        <div id="mediaList" class="list-container"></div>
+      </section>
+
       <section class="card span-2">
         <div class="card-header">
           <h2>Recap Jobs &amp; Artifacts</h2>
@@ -81,7 +81,6 @@
         <div id="jobsList" class="list-container"></div>
       </section>
 
-      <!-- Dashboard Logs -->
       <section class="card span-2">
         <div class="card-header">
           <h2>Live Pipeline Logs</h2>

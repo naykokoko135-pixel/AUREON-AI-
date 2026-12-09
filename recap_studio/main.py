@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import re
 import shutil
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -16,8 +20,14 @@ from .config import Settings, load_settings
 from .database import Database
 from .logging_utils import get_logger, get_recent_logs
 from .pipeline import RecapPipeline
-from .radar import DiscoveryCandidate, DiscoveryRadar
-from .renderer import ChunkedVideoRenderer, read_rss_mb
+from .radar import (
+    DiscoveryCandidate,
+    DiscoveryRadar,
+    classify_media_format,
+    is_indian_production,
+    validate_and_normalize_category,
+)
+from .renderer import ChunkedVideoRenderer, probe_video_duration, read_rss_mb
 from .security import (
     SlidingWindowRateLimiter,
     TokenManager,
@@ -26,6 +36,7 @@ from .security import (
 )
 from .telegram_bot import TelegramBotController
 from .tts_srt import BurmeseTTSService
+from .worker import BackgroundJobWorker
 
 logger = get_logger("recap_studio.main")
 
@@ -52,10 +63,20 @@ class CreateJobRequest(BaseModel):
     title: Optional[str] = None
     category: str = "anime"
     synopsis: Optional[str] = None
+    allow_synthetic_preview: bool = False
     simulate_crash_after_chunk: Optional[int] = None
 
 
-def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
+def _sanitize_filename(name: str) -> str:
+    base = Path(name or "upload.mp4").name
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base)
+    return cleaned or "upload.mp4"
+
+
+def create_app(
+    custom_settings: Optional[Settings] = None,
+    custom_radar: Optional[DiscoveryRadar] = None,
+) -> FastAPI:
     settings = custom_settings or load_settings()
     settings.ensure_directories()
 
@@ -68,12 +89,11 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         window_seconds=settings.rate_limit_window_sec,
     )
 
-    radar = DiscoveryRadar(db)
+    radar = custom_radar or DiscoveryRadar(db)
     ai_engine = AIStoryEngine(settings)
     tts_service = BurmeseTTSService(settings)
     renderer = ChunkedVideoRenderer(settings)
 
-    # Wire Telegram controller + pipeline notifications
     telegram_holder: Dict[str, TelegramBotController] = {}
 
     def _notify(msg: str) -> None:
@@ -89,16 +109,13 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         renderer=renderer,
         notifier=_notify,
     )
-    recovered = pipeline.recover_interrupted_jobs()
-    if recovered:
-        logger.warning(f"Recovered interrupted jobs on startup: {recovered}")
-
+    worker = BackgroundJobWorker(settings=settings, db=db, pipeline=pipeline)
     telegram_ctrl = TelegramBotController(settings, db, radar, pipeline)
     telegram_holder["ctrl"] = telegram_ctrl
 
     app = FastAPI(
         title="Myanmar Recap Studio API",
-        version="1.0.0",
+        version="2.0.0",
         description="Standalone Myanmar-language media recap production studio.",
     )
 
@@ -106,9 +123,18 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
     app.state.db = db
     app.state.radar = radar
     app.state.pipeline = pipeline
+    app.state.worker = worker
     app.state.telegram = telegram_ctrl
     app.state.token_manager = token_manager
     app.state.rate_limiter = rate_limiter
+
+    @app.on_event("startup")
+    def on_startup() -> None:
+        worker.start()
+
+    @app.on_event("shutdown")
+    def on_shutdown() -> None:
+        worker.stop()
 
     def _auth_dep(request: Request) -> str:
         return require_auth(request, token_manager, settings.auth_enabled)
@@ -122,8 +148,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     content={"detail": "Rate limit exceeded. Try again shortly."},
                 )
-        response = await call_next(request)
-        return response
+        return await call_next(request)
 
     static_dir = Path(__file__).resolve().parent / "static"
     if static_dir.exists():
@@ -150,7 +175,10 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
             "noto_sans_myanmar": "ok" if font_ok else "missing",
             "rss_mb": rss_mb,
             "max_ram_mb": settings.max_ram_mb,
+            "worker_concurrency": settings.worker_concurrency,
             "ai_providers": settings.configured_ai_providers() or ["offline_grounded_fallback"],
+            "myvoice_configured": bool(settings.myvoice_api_url),
+            "telegram_webhook_configured": bool(settings.telegram_webhook_secret),
         }
 
     @app.post("/api/auth/login")
@@ -181,6 +209,88 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
     @app.get("/api/media")
     def list_media(category: Optional[str] = None, _: str = Depends(_auth_dep)) -> Dict[str, Any]:
         return {"items": db.list_media_items(category=category, limit=100)}
+
+    @app.post("/api/media/upload")
+    async def upload_source_video(
+        file: UploadFile = File(...),
+        title: str = Form(...),
+        category: str = Form("anime"),
+        origin_country: str = Form("JP"),
+        language: str = Form("ja"),
+        synopsis: str = Form(...),
+        explicit_format: Optional[str] = Form(None),
+        _: str = Depends(_auth_dep),
+    ) -> Dict[str, Any]:
+        cand = DiscoveryCandidate(
+            title=title,
+            category=category,
+            origin_country=origin_country,
+            language=language,
+            synopsis=synopsis,
+            explicit_format=explicit_format,
+        )
+        if is_indian_production(cand):
+            raise HTTPException(status_code=400, detail="Indian productions are excluded by studio policy.")
+        media_format = classify_media_format(cand)
+        ok, resolved_cat, reason = validate_and_normalize_category(cand, media_format)
+        if not ok:
+            raise HTTPException(status_code=400, detail=reason)
+
+        safe_name = f"{uuid.uuid4().hex[:8]}_{_sanitize_filename(file.filename or 'source.mp4')}"
+        dest_path = (settings.media_dir / safe_name).resolve()
+        hasher = hashlib.sha256()
+        total_bytes = 0
+        with open(dest_path, "wb") as out_f:
+            while True:
+                chunk = await file.read(65536)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                hasher.update(chunk)
+                out_f.write(chunk)
+
+        if total_bytes < 512:
+            dest_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="Uploaded video file is too small or empty.")
+
+        digest = hasher.hexdigest()
+        existing = db.get_media_by_sha256(digest)
+        if existing:
+            dest_path.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=409,
+                detail=f"Duplicate video detected (SHA-256={digest[:12]}, media_id={existing['id']}).",
+            )
+
+        try:
+            dur = int(round(probe_video_duration(dest_path)))
+        except Exception as exc:
+            dest_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=f"Invalid video file: {exc}")
+
+        media_id = db.insert_media_item({
+            "title": title,
+            "category": resolved_cat,
+            "media_format": media_format,
+            "origin_country": origin_country,
+            "language": language,
+            "source_url": "",
+            "source_video_path": str(dest_path),
+            "sha256_hash": digest,
+            "synopsis": synopsis,
+            "duration_sec": dur,
+            "metadata": {"uploaded_filename": file.filename or safe_name, "bytes": total_bytes},
+        })
+        logger.info(f"Uploaded source video id={media_id} title={title} sha256={digest[:12]} dur={dur}s")
+        return {
+            "media_id": media_id,
+            "title": title,
+            "category": resolved_cat,
+            "media_format": media_format,
+            "duration_sec": dur,
+            "sha256_hash": digest,
+            "source_video_path": str(dest_path),
+        }
 
     @app.post("/api/radar/scan")
     def run_radar_scan(
@@ -217,37 +327,47 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         events = db.get_job_events(job_id)
         return {"job": job, "events": events}
 
-    @app.post("/api/jobs")
+    @app.post("/api/jobs", status_code=status.HTTP_202_ACCEPTED)
     def create_job(body: CreateJobRequest, _: str = Depends(_auth_dep)) -> Dict[str, Any]:
         title = body.title
         category = body.category
         synopsis = body.synopsis
+        source_video: Optional[Path] = None
 
         if body.media_id is not None:
-            items = [m for m in db.list_media_items(limit=200) if m["id"] == body.media_id]
-            if not items:
+            media = db.get_media_item(body.media_id)
+            if not media:
                 raise HTTPException(status_code=404, detail="Media item not found")
-            media = items[0]
             title = title or media["title"]
             category = media["category"]
             synopsis = synopsis or media["synopsis"]
+            if media.get("source_video_path"):
+                source_video = Path(media["source_video_path"])
 
         if not title or not synopsis:
             raise HTTPException(status_code=400, detail="Either media_id or (title and synopsis) is required")
 
-        job = pipeline.create_and_run(
-            title=title,
-            category=category,
-            synopsis=synopsis,
-            media_id=body.media_id,
-            simulate_crash_after_chunk=body.simulate_crash_after_chunk,
-        )
+        try:
+            job = pipeline.enqueue_job(
+                title=title,
+                category=category,
+                synopsis=synopsis,
+                media_id=body.media_id,
+                source_video=source_video,
+                allow_synthetic_preview=body.allow_synthetic_preview,
+                simulate_crash_after_chunk=body.simulate_crash_after_chunk,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        worker.wake()
         return {"job": job}
 
-    @app.post("/api/jobs/{job_id}/retry")
+    @app.post("/api/jobs/{job_id}/retry", status_code=status.HTTP_202_ACCEPTED)
     def retry_job(job_id: str, _: str = Depends(_auth_dep)) -> Dict[str, Any]:
         try:
-            job = pipeline.retry_or_resume(job_id)
+            job = pipeline.retry_or_resume(job_id, enqueue_only=True)
+            worker.wake()
             return {"job": job}
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
@@ -269,10 +389,14 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
 
     @app.post("/api/telegram/webhook")
     async def telegram_webhook(request: Request) -> Dict[str, Any]:
-        if settings.telegram_webhook_secret:
-            header_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-            if header_secret != settings.telegram_webhook_secret:
-                raise HTTPException(status_code=403, detail="Invalid Telegram webhook secret")
+        if not settings.telegram_webhook_secret:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Telegram webhook secret is not configured.",
+            )
+        header_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if not hmac.compare_digest(header_secret, settings.telegram_webhook_secret):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid Telegram webhook secret")
         payload = await request.json()
         return telegram_ctrl.process_update(payload)
 

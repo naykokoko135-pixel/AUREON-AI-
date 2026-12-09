@@ -1,7 +1,8 @@
-"""Burmese TTS (myvoice), MP3/WAV synthesis, timed SRT generation, and LUFS loudness verification."""
+"""Burmese TTS (myvoice), audio validation, MP3/WAV synthesis, timed SRT generation, and LUFS verification."""
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import struct
@@ -9,7 +10,7 @@ import subprocess
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 import httpx
 
@@ -29,6 +30,7 @@ class TTSOutput:
     integrated_lufs: float
     lufs_passed: bool
     tts_engine_used: str
+    is_real_burmese_speech: bool
 
 
 def format_srt_timestamp(seconds: float) -> str:
@@ -54,11 +56,10 @@ def generate_timed_srt(segments: List[RecapSegment], srt_path: Path) -> Path:
     return srt_path
 
 
-def _synthesize_local_paced_wav(wav_path: Path, duration_sec: float, sample_rate: int = 22050) -> None:
-    """Create a clean, speech-cadence WAV carrier when external myvoice API is not configured."""
+def _synthesize_non_speech_tone_fallback(wav_path: Path, duration_sec: float, sample_rate: int = 22050) -> None:
+    """Non-speech pacing carrier used ONLY when no real Burmese TTS engine is configured."""
     wav_path.parent.mkdir(parents=True, exist_ok=True)
     total_samples = max(1, int(duration_sec * sample_rate))
-    # Soft modulated harmonic voice-band carrier (-16 dBFS) so FFmpeg ebur128 & loudnorm measure real audio
     with wave.open(str(wav_path), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
@@ -76,9 +77,32 @@ def _synthesize_local_paced_wav(wav_path: Path, duration_sec: float, sample_rate
         wf.writeframes(bytes(frames))
 
 
+def validate_audio_stream(audio_path: Path) -> float:
+    """Validate audio file has a real audio stream and non-zero duration via ffprobe."""
+    probe = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "stream=codec_type,duration",
+            "-of", "json",
+            str(audio_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    streams = json.loads(probe.stdout).get("streams", [])
+    audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
+    if not audio_streams:
+        raise RuntimeError(f"No audio stream found in {audio_path.name}")
+    dur = float(audio_streams[0].get("duration") or 0.0)
+    if dur <= 0.2:
+        raise RuntimeError(f"Audio duration too short ({dur}s) in {audio_path.name}")
+    return dur
+
+
 def measure_lufs(audio_path: Path) -> float:
     """Measure integrated LUFS using FFmpeg loudnorm JSON analysis."""
-    import json as _json
     cmd = [
         "ffmpeg",
         "-hide_banner",
@@ -92,14 +116,14 @@ def measure_lufs(audio_path: Path) -> float:
         "-",
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-    m = re.search(r'\{[^{}]*\"input_i\"[^{}]*\}', proc.stderr, re.DOTALL)
+    m = re.search(r'\{[^{}]*"input_i"[^{}]*\}', proc.stderr, re.DOTALL)
     if m:
-        data = _json.loads(m.group(0))
+        data = json.loads(m.group(0))
         return float(data["input_i"])
     return -70.0
 
 
-def normalize_lufs(src_wav: Path, dst_wav: Path, target_lufs: float = -16.0) -> None:
+def normalize_lufs(src_audio: Path, dst_wav: Path, target_lufs: float = -16.0) -> None:
     """Normalize audio loudness to target LUFS using FFmpeg loudnorm."""
     cmd = [
         "ffmpeg",
@@ -108,7 +132,7 @@ def normalize_lufs(src_wav: Path, dst_wav: Path, target_lufs: float = -16.0) -> 
         "-loglevel",
         "error",
         "-i",
-        str(src_wav),
+        str(src_audio),
         "-af",
         f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11",
         "-ar",
@@ -139,12 +163,12 @@ def convert_wav_to_mp3(wav_path: Path, mp3_path: Path) -> None:
 
 
 class BurmeseTTSService:
-    """myvoice Burmese TTS engine adapter with MP3/WAV, SRT, and LUFS check."""
+    """myvoice Burmese TTS adapter with explicit real-speech validation vs non-speech fallback."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    def _call_myvoice_api(self, text: str, raw_wav: Path) -> bool:
+    def _call_myvoice_api(self, text: str, raw_audio: Path) -> bool:
         if not self.settings.myvoice_api_url:
             return False
         headers: Dict[str, str] = {}
@@ -157,7 +181,10 @@ class BurmeseTTSService:
             timeout=45.0,
         )
         resp.raise_for_status()
-        raw_wav.write_bytes(resp.content)
+        if len(resp.content) < 256:
+            raise RuntimeError("myvoice API returned empty/invalid audio payload")
+        raw_audio.write_bytes(resp.content)
+        validate_audio_stream(raw_audio)
         return True
 
     def synthesize(self, job_id: str, segments: List[RecapSegment], out_dir: Path) -> TTSOutput:
@@ -170,34 +197,52 @@ class BurmeseTTSService:
         total_duration = sum(max(1.5, float(s.duration_sec)) for s in segments)
         full_text = " ".join(s.text_my.strip() for s in segments)
 
-        engine_used = "myvoice_local_synth"
+        engine_used = "non_speech_tone_fallback"
+        is_real_speech = False
+
         try:
             if self._call_myvoice_api(full_text, raw_wav):
                 engine_used = "myvoice_remote_api"
-            else:
-                _synthesize_local_paced_wav(raw_wav, total_duration)
+                is_real_speech = True
         except Exception as exc:
-            logger.warning(f"myvoice remote API failed, using local synthesis fallback: {exc}")
-            _synthesize_local_paced_wav(raw_wav, total_duration)
+            logger.warning(f"myvoice remote API unavailable ({exc})")
+            if self.settings.require_real_speech:
+                raise RuntimeError(f"Real Burmese speech required but myvoice API failed: {exc}")
+
+        if not is_real_speech:
+            if self.settings.require_real_speech:
+                raise RuntimeError(
+                    "Real Burmese speech engine required (MYVOICE_API_URL not configured); "
+                    "non-speech fallback rejected."
+                )
+            logger.warning(
+                f"Job {job_id}: MYVOICE_API_URL not configured; using non_speech_tone_fallback (not real Burmese speech)."
+            )
+            _synthesize_non_speech_tone_fallback(raw_wav, total_duration)
 
         normalize_lufs(raw_wav, norm_wav, target_lufs=self.settings.target_lufs)
         convert_wav_to_mp3(norm_wav, mp3_path)
         if raw_wav.exists():
             raw_wav.unlink()
 
+        actual_duration = validate_audio_stream(norm_wav)
         measured = measure_lufs(norm_wav)
         lufs_passed = abs(measured - self.settings.target_lufs) <= self.settings.lufs_tolerance
+        if is_real_speech and measured < -45.0:
+            raise RuntimeError(f"Burmese speech validation failed: output appears silent ({measured:.2f} LUFS)")
+
         generate_timed_srt(segments, srt_path)
 
         logger.info(
-            f"TTS complete job={job_id} engine={engine_used} lufs={measured:.2f} passed={lufs_passed}"
+            f"TTS complete job={job_id} engine={engine_used} real_speech={is_real_speech} lufs={measured:.2f} passed={lufs_passed}"
         )
         return TTSOutput(
             wav_path=norm_wav,
             mp3_path=mp3_path,
             srt_path=srt_path,
-            duration_sec=total_duration,
+            duration_sec=actual_duration,
             integrated_lufs=measured,
             lufs_passed=lufs_passed,
             tts_engine_used=engine_used,
+            is_real_burmese_speech=is_real_speech,
         )

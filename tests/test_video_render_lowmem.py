@@ -26,6 +26,20 @@ class TestRealVideoRenderLowMemoryAndRecovery(unittest.TestCase):
         self.db.run_migrations()
         self.pipeline = RecapPipeline(self.settings, self.db)
 
+        self.source_mp4 = base / "source.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:duration=10",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest",
+                str(self.source_mp4),
+            ],
+            check=True,
+            timeout=60,
+        )
+
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
@@ -33,26 +47,25 @@ class TestRealVideoRenderLowMemoryAndRecovery(unittest.TestCase):
         self.assertEqual(hex_to_ass_bgr("#FFD700"), "&H0000D7FF")
 
     def test_real_720p_render_crash_recovery_and_low_memory(self) -> None:
-        # Simulate crash after chunk 2
         crashed = self.pipeline.create_and_run(
             title="Clockwork Sparrow",
             category="3d_animation",
             synopsis="A mechanical sparrow repairs a clocktower pendulum before midnight.",
+            source_video=self.source_mp4,
             simulate_crash_after_chunk=2,
         )
         self.assertEqual(crashed["status"], "failed")
         self.assertEqual(crashed["completed_chunks"], 2)
 
-        # Resume from checkpoint
         resumed = self.pipeline.retry_or_resume(crashed["id"])
         self.assertEqual(resumed["status"], "completed")
+        self.assertEqual(resumed["is_synthetic_preview"], 0)
         self.assertGreaterEqual(resumed["retry_count"], 1)
 
         mp4 = Path(resumed["video_path"])
         self.assertTrue(mp4.exists())
         self.assertGreater(mp4.stat().st_size, 5000)
 
-        # Verify 720p resolution and audio stream via ffprobe
         probe = subprocess.run(
             [
                 "ffprobe", "-v", "error",
@@ -71,8 +84,6 @@ class TestRealVideoRenderLowMemoryAndRecovery(unittest.TestCase):
         self.assertEqual(video_streams[0]["width"], 1280)
         self.assertEqual(video_streams[0]["height"], 720)
         self.assertEqual(len(audio_streams), 1)
-
-        # Verify RAM stayed under 512 MB
         self.assertLess(resumed["peak_ram_mb"], 512.0)
 
 

@@ -157,7 +157,7 @@ class Database:
                 WHERE cancelled = 0
                   AND (
                     status = 'QUEUED'
-                    OR (status = 'RETRYING_SOURCE' AND (next_retry_at = '' OR next_retry_at <= ?))
+                    OR (status IN ('RETRYING_SOURCE', 'RETRYING_VISION', 'RETRYING_MATCH') AND (next_retry_at = '' OR next_retry_at <= ?))
                   )
                 ORDER BY created_at ASC
                 LIMIT 1
@@ -171,7 +171,7 @@ class Database:
                 """
                 UPDATE recap_jobs
                 SET status = 'CLAIMED', current_stage = 'CLAIMED', worker_id = ?, updated_at = ?
-                WHERE id = ? AND status IN ('QUEUED', 'RETRYING_SOURCE') AND cancelled = 0
+                WHERE id = ? AND status IN ('QUEUED', 'RETRYING_SOURCE', 'RETRYING_VISION', 'RETRYING_MATCH') AND cancelled = 0
                 """,
                 (worker_id, now, job_id),
             )

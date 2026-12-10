@@ -22,6 +22,10 @@ services:
         value: "true"
       - key: REQUIRE_REAL_SPEECH
         value: "true"
+      - key: REQUIRE_VISION
+        value: "false"
+      - key: MIN_MATCH_CONFIDENCE
+        value: "0.35"
       - key: MAX_RAM_MB
         value: "512"
       - key: GEMINI_API_KEY

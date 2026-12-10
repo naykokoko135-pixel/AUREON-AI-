@@ -154,3 +154,24 @@ input, select, textarea {
   .grid { grid-template-columns: 1fr; }
   .span-2 { grid-column: span 1; }
 }
+
+.timeline-details {
+  margin-top: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+.timeline-details summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.timeline-list {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.timeline-list li { margin-bottom: 4px; }

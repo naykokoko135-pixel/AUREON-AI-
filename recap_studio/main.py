@@ -184,6 +184,8 @@ def create_app(
             "ai_providers": settings.configured_ai_providers() or ["offline_grounded_fallback"],
             "myvoice_configured": bool(settings.myvoice_api_url),
             "telegram_webhook_configured": bool(settings.telegram_webhook_secret),
+            "require_vision": settings.require_vision,
+            "min_match_confidence": settings.min_match_confidence,
         }
 
     @app.post("/api/auth/login")

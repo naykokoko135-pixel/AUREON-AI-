@@ -290,13 +290,15 @@ class ChunkedVideoRenderer:
         work_dir: Path,
         source_video: Path,
         aspect_ratio: str = "16:9",
+        provenance: Optional[List[Dict[str, Any]]] = None,
         completed_chunks: int = 0,
         on_chunk_complete: Optional[Callable[[int, int, float], None]] = None,
         simulate_crash_after_chunk: Optional[int] = None,
     ) -> RenderResult:
         src_info = validate_real_video_file(source_video)
-        scene_cuts = analyze_source_scenes(source_video, src_info.duration_sec)
-        provenance = match_story_clips(segments, src_info.duration_sec, scene_cuts=scene_cuts)
+        if provenance is None:
+            scene_cuts = analyze_source_scenes(source_video, src_info.duration_sec)
+            provenance = match_story_clips(segments, src_info.duration_sec, scene_cuts=scene_cuts)
 
         width, height = resolve_dimensions(aspect_ratio)
         work_dir.mkdir(parents=True, exist_ok=True)

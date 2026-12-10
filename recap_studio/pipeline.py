@@ -1,4 +1,4 @@
-"""End-to-end Video-Only recap pipeline with persistent acquisition, clip provenance, and crash recovery."""
+"""End-to-end Video-Only recap pipeline with Gemini Vision, Semantic Clip Matching, and Crash Recovery."""
 
 from __future__ import annotations
 
@@ -8,11 +8,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from .ai_engine import AIStoryEngine, RecapSegment
+from .ai_engine import AIStoryEngine, RecapSegment, VisionUnavailableError
+from .clip_matcher import AnalyzedScene, NarrationBeat, semantic_match_clips
 from .config import Settings
 from .database import Database
 from .logging_utils import get_logger
-from .renderer import ChunkedVideoRenderer, analyze_source_scenes, match_story_clips
+from .renderer import ChunkedVideoRenderer
 from .tts_srt import BurmeseTTSService
 from .video_acquisition import VideoAcquisitionService, validate_real_video_file
 
@@ -20,7 +21,7 @@ logger = get_logger("recap_studio.pipeline")
 
 
 class RecapPipeline:
-    """Coordinates Source Acquisition -> AI Story -> Clip Matching -> Voice/SRT -> Video-Only Render."""
+    """Coordinates Source Acquisition -> Gemini Vision -> Burmese Script -> Semantic Clip Match -> Voice/SRT -> Render."""
 
     def __init__(
         self,
@@ -114,10 +115,10 @@ class RecapPipeline:
         simulate_crash = checkpoint.get("simulate_crash_after_chunk")
         src_path_str = job.get("source_video_path") or ""
         source_video = Path(src_path_str) if src_path_str else None
-        segments: List[RecapSegment] = []
+        work_dir = self.settings.temp_dir / job_id
 
         try:
-            # Stage 0: Verify or Acquire Real Source Video (never fake video!)
+            # Stage 0: Verify or Acquire Real Source Video
             if source_video and source_video.exists():
                 self.db.update_job(
                     job_id,
@@ -166,7 +167,7 @@ class RecapPipeline:
                     "video_codec": info.codec_name,
                     "width": info.width,
                     "height": info.height,
-                    "metadata": {"provider": cand.provider if cand else "acquired", "license": cand.license_name if cand else ""},
+                    "metadata": {"provider": cand.provider if cand else "acquired"},
                 })
                 self.db.update_job(
                     job_id,
@@ -178,24 +179,77 @@ class RecapPipeline:
             else:
                 raise RuntimeError("SOURCE_VIDEO_REQUIRED: Real source video is missing.")
 
-            # Stage 1: AI Story Understanding
+            # Stage 1: Real Gemini Video Understanding + Grounded Burmese Script
+            analyzed_scenes: List[AnalyzedScene] = []
+            segments: List[RecapSegment] = []
+
             if not checkpoint.get("ai_done"):
                 self.db.update_job(job_id, status="ANALYZING_STORY", current_stage="ANALYZING_STORY", error_message="")
-                self.db.add_job_event(job_id, "ANALYZING_STORY", "running", "Generating grounded Burmese recap")
-                ai_res = self.ai_engine.generate_recap(title=title, category=category, synopsis=synopsis)
+                self.db.add_job_event(job_id, "ANALYZING_STORY", "running", "Analyzing source video frames with Vision")
+                try:
+                    vision_res = self.ai_engine.analyze_video_scenes(
+                        video_path=source_video,
+                        title=title,
+                        synopsis=synopsis,
+                        source_duration_sec=src_info.duration_sec,
+                        work_dir=work_dir,
+                        max_frames=8,
+                    )
+                except VisionUnavailableError as v_exc:
+                    next_retry = (
+                        datetime.now(timezone.utc) + timedelta(seconds=self.settings.source_cooldown_sec)
+                    ).isoformat()
+                    retrying_v = self.db.update_job(
+                        job_id,
+                        status="RETRYING_VISION",
+                        current_stage="RETRYING_VISION",
+                        retry_count=int(job.get("retry_count") or 0) + 1,
+                        next_retry_at=next_retry,
+                        error_message=f"VISION_UNAVAILABLE: {v_exc}. Scheduled retry.",
+                    )
+                    self.db.add_job_event(job_id, "RETRYING_VISION", "waiting", str(v_exc))
+                    return retrying_v  # type: ignore
+
+                analyzed_scenes = vision_res.scenes
+                ai_res = self.ai_engine.generate_recap(
+                    title=title,
+                    category=category,
+                    synopsis=synopsis,
+                    scenes=analyzed_scenes,
+                )
                 segments = ai_res.segments
                 checkpoint["ai_done"] = True
+                checkpoint["vision_provider"] = vision_res.vision_provider
+                checkpoint["analyzed_scenes"] = [
+                    {
+                        "scene_id": s.scene_id,
+                        "start_sec": s.start_sec,
+                        "end_sec": s.end_sec,
+                        "characters": s.characters,
+                        "actions": s.actions,
+                        "location": s.location,
+                        "dialogue_context": s.dialogue_context,
+                        "plot_event": s.plot_event,
+                        "visual_description": s.visual_description,
+                    }
+                    for s in analyzed_scenes
+                ]
                 checkpoint["segments"] = [
                     {
                         "chapter": s.chapter,
                         "text_my": s.text_my,
                         "scene_cue": s.scene_cue,
                         "duration_sec": s.duration_sec,
+                        "scene_id": s.scene_id,
+                        "narration_id": s.narration_id,
+                        "match_keywords": list(s.match_keywords),
                     }
                     for s in segments
                 ]
                 self.db.update_job(
                     job_id,
+                    vision_provider_used=vision_res.vision_provider,
+                    analyzed_scenes_json=json.dumps(checkpoint["analyzed_scenes"], ensure_ascii=False),
                     ai_provider_used=ai_res.provider,
                     hallucination_score=ai_res.hallucination_score,
                     script_burmese=ai_res.burmese_script,
@@ -205,33 +259,115 @@ class RecapPipeline:
                     job_id,
                     "ANALYZING_STORY",
                     "done",
-                    f"Provider={ai_res.provider}, Grounding={ai_res.hallucination_score}",
+                    f"Vision={vision_res.vision_provider} ({len(analyzed_scenes)} scenes), Script={ai_res.provider}",
                 )
             else:
-                segments = [RecapSegment(**s) for s in checkpoint.get("segments", [])]
+                analyzed_scenes = [AnalyzedScene(**s) for s in checkpoint.get("analyzed_scenes", [])]
+                segments = [
+                    RecapSegment(
+                        chapter=s["chapter"],
+                        text_my=s["text_my"],
+                        scene_cue=s["scene_cue"],
+                        duration_sec=s["duration_sec"],
+                        scene_id=s.get("scene_id", ""),
+                        narration_id=s.get("narration_id", ""),
+                        match_keywords=tuple(s.get("match_keywords", [])),
+                    )
+                    for s in checkpoint.get("segments", [])
+                ]
 
-            # Stage 2: Match Story Clips to Real Source Timestamps
+            # Stage 2: True Semantic Clip Matching (with low-confidence re-analysis & retry queue)
             self.db.update_job(job_id, status="MATCHING_CLIPS", current_stage="MATCHING_CLIPS")
-            scene_cuts = analyze_source_scenes(source_video, src_info.duration_sec)
-            provenance = match_story_clips(segments, src_info.duration_sec, scene_cuts=scene_cuts)
+            beats = [
+                NarrationBeat(
+                    narration_id=seg.narration_id or f"nar_{i + 1}",
+                    scene_id=seg.scene_id,
+                    chapter=seg.chapter,
+                    text_my=seg.text_my,
+                    match_keywords=list(seg.match_keywords),
+                    duration_sec=seg.duration_sec,
+                )
+                for i, seg in enumerate(segments)
+            ]
+            src_media_id = job.get("media_id") or 0
+            provenance, avg_conf, low_notes = semantic_match_clips(
+                narrations=beats,
+                analyzed_scenes=analyzed_scenes,
+                source_video_id=src_media_id,
+                source_sha256=src_info.sha256_hash,
+                source_duration_sec=src_info.duration_sec,
+                min_confidence=self.settings.min_match_confidence,
+            )
+
+            # Low confidence -> re-analyze with denser frame samples once before giving up
+            if (len(provenance) < len(beats) or avg_conf < self.settings.min_match_confidence) and not checkpoint.get("vision_retried"):
+                checkpoint["vision_retried"] = True
+                self.db.add_job_event(
+                    job_id,
+                    "MATCHING_CLIPS",
+                    "retrying",
+                    f"Low match confidence ({avg_conf:.2f}); re-sampling denser frames for Vision",
+                )
+                try:
+                    retry_vis = self.ai_engine.analyze_video_scenes(
+                        video_path=source_video,
+                        title=title,
+                        synopsis=synopsis,
+                        source_duration_sec=src_info.duration_sec,
+                        work_dir=work_dir,
+                        max_frames=12,
+                    )
+                    analyzed_scenes = retry_vis.scenes
+                    provenance, avg_conf, low_notes = semantic_match_clips(
+                        narrations=beats,
+                        analyzed_scenes=analyzed_scenes,
+                        source_video_id=src_media_id,
+                        source_sha256=src_info.sha256_hash,
+                        source_duration_sec=src_info.duration_sec,
+                        min_confidence=self.settings.min_match_confidence,
+                    )
+                except Exception as exc:
+                    low_notes.append(f"Vision re-analysis error: {exc}")
+
+            if len(provenance) < len(beats) or avg_conf < self.settings.min_match_confidence:
+                next_retry = (
+                    datetime.now(timezone.utc) + timedelta(seconds=self.settings.source_cooldown_sec)
+                ).isoformat()
+                reason = "; ".join(low_notes) or f"Confidence {avg_conf:.2f} below {self.settings.min_match_confidence}"
+                retry_match_job = self.db.update_job(
+                    job_id,
+                    status="RETRYING_MATCH",
+                    current_stage="RETRYING_MATCH",
+                    matching_confidence=avg_conf,
+                    retry_count=int(job.get("retry_count") or 0) + 1,
+                    next_retry_at=next_retry,
+                    checkpoint_json=json.dumps(checkpoint, ensure_ascii=False),
+                    error_message=f"LOW_CONFIDENCE_CLIP_MATCH: {reason}. Never filling with random footage.",
+                )
+                self.db.add_job_event(job_id, "RETRYING_MATCH", "waiting", reason)
+                return retry_match_job  # type: ignore
+
             self.db.update_job(
                 job_id,
                 clip_provenance_json=json.dumps(provenance, ensure_ascii=False),
+                matching_confidence=avg_conf,
             )
             self.db.add_job_event(
                 job_id,
                 "MATCHING_CLIPS",
                 "done",
-                f"Matched {len(provenance)} segments to real source timestamps (0..{src_info.duration_sec:.1f}s)",
+                f"Matched {len(provenance)} clips semantically (avg_confidence={avg_conf:.2f})",
             )
 
-            # Align segment durations to actual matched source clips for A/V sync
+            # Sync narration segment durations to exact matched source clip durations
             synced_segments = [
                 RecapSegment(
                     chapter=segments[p["segment_index"]].chapter,
                     text_my=segments[p["segment_index"]].text_my,
-                    scene_cue=segments[p["segment_index"]].scene_cue,
+                    scene_cue=p["scene_id"],
                     duration_sec=float(p["duration_sec"]),
+                    scene_id=p["scene_id"],
+                    narration_id=p["narration_id"],
                 )
                 for p in provenance
             ]
@@ -240,7 +376,7 @@ class RecapPipeline:
             if not checkpoint.get("tts_done"):
                 self.db.update_job(job_id, status="GENERATING_VOICE", current_stage="GENERATING_VOICE")
                 self.db.add_job_event(job_id, "GENERATING_VOICE", "running", "Synthesizing Burmese voice & SRT")
-                tts_out = self.tts_service.synthesize(job_id, synced_segments, self.settings.temp_dir / job_id)
+                tts_out = self.tts_service.synthesize(job_id, synced_segments, work_dir)
                 checkpoint["tts_done"] = True
                 checkpoint["wav_path"] = str(tts_out.wav_path)
                 checkpoint["mp3_path"] = str(tts_out.mp3_path)
@@ -261,9 +397,9 @@ class RecapPipeline:
                     f"Engine={tts_out.tts_engine_used}, RealSpeech={tts_out.is_real_burmese_speech}, LUFS={tts_out.integrated_lufs:.2f}",
                 )
 
-            # Stage 4: Video-Only Chunked 720p MP4 Rendering
+            # Stage 4: Video-Only Chunked 720p MP4 Rendering using exact semantic provenance
             self.db.update_job(job_id, status="RENDERING", current_stage="RENDERING")
-            self.db.add_job_event(job_id, "RENDERING", "running", f"Rendering {aspect_ratio} 720p MP4 from real footage")
+            self.db.add_job_event(job_id, "RENDERING", "running", f"Rendering {aspect_ratio} 720p MP4 from matched clips")
 
             completed_chunks = int(job.get("completed_chunks") or 0)
             output_mp4 = self.settings.output_dir / f"{job_id}_recap_720p.mp4"
@@ -283,9 +419,10 @@ class RecapPipeline:
                 narration_wav=Path(checkpoint["wav_path"]),
                 srt_path=Path(checkpoint["srt_path"]),
                 output_mp4=output_mp4,
-                work_dir=self.settings.temp_dir / job_id,
+                work_dir=work_dir,
                 source_video=source_video,
                 aspect_ratio=aspect_ratio,
+                provenance=provenance,
                 completed_chunks=completed_chunks,
                 on_chunk_complete=_on_chunk,
                 simulate_crash_after_chunk=simulate_crash,

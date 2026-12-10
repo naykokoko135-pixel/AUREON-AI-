@@ -375,20 +375,34 @@ class TestSemanticVisionAndMatching(unittest.TestCase):
                 tmp,
                 require_vision=True,
                 gemini_api_key=os.environ["GEMINI_API_KEY"],
+                min_match_confidence=0.25,
             )
-            src_video = tmp / "live_6s.mp4"
-            _make_multi_scene_mp4(src_video, duration=6.0)
+            db = Database(settings.db_path)
+            db.run_migrations()
+
+            src_video = tmp / "live_10s.mp4"
+            _make_multi_scene_mp4(src_video, duration=10.0)
+
             ai = AIStoryEngine(settings)
-            result = ai.analyze_video_scenes(
-                video_path=src_video,
-                title="Live Vision Check",
-                synopsis="Test pattern video",
-                source_duration_sec=6.0,
-                work_dir=tmp / "frames",
-                max_frames=3,
+            tts = BurmeseTTSService(settings)
+            renderer = ChunkedVideoRenderer(settings)
+            acq = VideoAcquisitionService(settings)
+            pipeline = RecapPipeline(settings, db, ai, tts, renderer, acq)
+
+            job = pipeline.create_and_run(
+                title="Live Vision Colorbars Test",
+                category="anime",
+                synopsis="Animated color test bars and moving timecode counter across 10 seconds.",
+                source_video=src_video,
             )
-            self.assertEqual(result.vision_provider, "gemini_vision")
-            self.assertGreaterEqual(len(result.scenes), 1)
+            self.assertEqual(job["status"], "COMPLETED")
+            self.assertEqual(job["vision_provider_used"], "gemini_vision")
+            self.assertEqual(job["ai_provider_used"], "gemini")
+            scenes = json.loads(job["analyzed_scenes_json"])
+            self.assertGreaterEqual(len(scenes), 1)
+            prov = json.loads(job["clip_provenance_json"])
+            self.assertGreaterEqual(len(prov), 1)
+            self.assertTrue(Path(job["video_path"]).exists())
 
 
 if __name__ == "__main__":

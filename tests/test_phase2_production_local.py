@@ -156,8 +156,26 @@ class TestPhase2RealSourceAndLocalProd(unittest.TestCase):
             token = login.json()["access_token"]
             headers = {"Authorization": f"Bearer {token}"}
 
-            scan = httpx.post(f"{base_url}/api/radar/scan", headers=headers, timeout=10.0)
+            # Keep this production smoke test deterministic and offline: exercise the
+            # authenticated radar endpoint with a caller-provided candidate instead
+            # of depending on AniList/Jikan/TVMaze network availability in CI.
+            scan = httpx.post(
+                f"{base_url}/api/radar/scan",
+                headers=headers,
+                json=[{
+                    "title": "Local Production Smoke Test",
+                    "category": "anime",
+                    "origin_country": "JP",
+                    "language": "ja",
+                    "synopsis": "A deterministic local test candidate.",
+                    "genres": ["Animation"],
+                    "tags": ["ci"],
+                    "explicit_format": "animation",
+                }],
+                timeout=10.0,
+            )
             self.assertEqual(scan.status_code, 200)
+            self.assertEqual(scan.json()["status"], "ok")
 
             logs = httpx.get(f"{base_url}/api/logs?limit=100", headers=headers, timeout=5.0).json()["logs"]
             serialized_logs = json.dumps(logs)

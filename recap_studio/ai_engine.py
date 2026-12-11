@@ -212,7 +212,7 @@ class AIStoryEngine:
             parts.append({"text": f"[Frame at {ts:.2f}s]"})
             parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64}})
 
-        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
         headers = {"x-goog-api-key": self.settings.gemini_api_key, "Content-Type": "application/json"}
 
         last_exc: Optional[Exception] = None
@@ -330,7 +330,7 @@ class AIStoryEngine:
             return self.transport_override["gemini"](prompt)
         if not self.settings.gemini_api_key:
             raise RuntimeError("GEMINI_API_KEY not configured")
-        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
         headers = {"x-goog-api-key": self.settings.gemini_api_key, "Content-Type": "application/json"}
         resp = httpx.post(url, headers=headers, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=30.0)
         resp.raise_for_status()

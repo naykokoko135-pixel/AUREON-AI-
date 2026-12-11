@@ -1,5 +1,9 @@
 name: Myanmar Recap Studio CI
 
+concurrency:
+  group: myanmar-recap-studio-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches:

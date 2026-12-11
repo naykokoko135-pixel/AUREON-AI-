@@ -1,6 +1,9 @@
 name: 25-Minute Renderer Stress Test
 
 on:
+  push:
+    branches:
+      - test/25min-render-stress
   workflow_dispatch:
 
 permissions:

@@ -92,6 +92,8 @@ class Settings:
     myvoice_api_url: str = field(default_factory=lambda: os.getenv("MYVOICE_API_URL", ""))
     myvoice_api_key: str = field(default_factory=lambda: os.getenv("MYVOICE_API_KEY", ""))
     myvoice_voice_id: str = field(default_factory=lambda: os.getenv("MYVOICE_VOICE_ID", "myvoice-burmese-narrator-v1"))
+    edge_tts_enabled: bool = field(default_factory=lambda: _env_bool("EDGE_TTS_ENABLED", True))
+    edge_tts_voice: str = field(default_factory=lambda: os.getenv("EDGE_TTS_VOICE", "my-MM-NilarNeural"))
     target_lufs: float = field(default_factory=lambda: _env_float("TARGET_LUFS", -16.0))
     lufs_tolerance: float = field(default_factory=lambda: _env_float("LUFS_TOLERANCE", 2.5))
 

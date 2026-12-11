@@ -28,6 +28,10 @@ class Test12PointE2EQA(unittest.TestCase):
             telegram_webhook_secret="tg-sec",
             auto_acquire_video=False,
             require_real_speech=False,
+            gemini_api_key="",
+            deepseek_api_key="",
+            groq_api_key="",
+            huggingface_api_key="",
         )
         self.source_mp4 = self.base / "e2e_source.mp4"
         subprocess.run(

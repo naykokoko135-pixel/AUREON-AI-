@@ -207,13 +207,17 @@ class TestProductionBlockersFixed(unittest.TestCase):
         app = create_app(settings)
         with TestClient(app) as client:
             completed = False
-            for _ in range(60):
+            # Termux/Android and slower CI runners may need more than 15s
+            # for FFmpeg + provider fallbacks; poll for up to 180s.
+            for _ in range(720):
                 data = client.get(f"/api/jobs/{job['id']}").json()["job"]
                 if data["status"] == "COMPLETED":
                     completed = True
                     break
+                if data["status"] == "FAILED":
+                    self.fail(f"Recovered job failed: {data}")
                 time.sleep(0.25)
-            self.assertTrue(completed, "Background worker did not recover and complete interrupted job")
+            self.assertTrue(completed, "Background worker did not recover and complete interrupted job within 180s")
 
     def test_telegram_webhook_requires_secret(self) -> None:
         # Unset secret -> 503

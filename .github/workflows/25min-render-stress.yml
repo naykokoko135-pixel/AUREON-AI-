@@ -1,0 +1,45 @@
+name: 25-Minute Renderer Stress Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render-25min:
+    name: Render 25 minutes at 720p
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: test/25min-render-stress
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg and Myanmar font
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra fontconfig
+          fc-cache -f -v
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run 25-minute 720p stress test
+        run: python -m unittest tests.test_25min_render_stress -v
+
+      - name: Upload render and test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 25-minute-render-stress-output
+          path: |
+            25min-render-summary.json
+          if-no-files-found: warn
+          retention-days: 7

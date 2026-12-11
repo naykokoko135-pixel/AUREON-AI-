@@ -202,7 +202,7 @@ class BurmeseTTSService:
 
         voice = self.settings.edge_tts_voice
         chunks: List[str] = []
-        for sentence in re.split(r"(?<=[။.!?])\\s+", text):
+        for sentence in re.split(r"(?<=[။.!?])\s+", text):
             sentence = sentence.strip()
             if not sentence:
                 continue

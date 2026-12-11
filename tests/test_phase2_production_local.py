@@ -55,6 +55,10 @@ class TestPhase2RealSourceAndLocalProd(unittest.TestCase):
             media_dir=self.base / "media",
             output_dir=self.base / "outputs",
             temp_dir=self.base / "tmp",
+            gemini_api_key="",
+            deepseek_api_key="",
+            groq_api_key="",
+            huggingface_api_key="",
         )
         settings.ensure_directories()
         db = Database(settings.db_path)

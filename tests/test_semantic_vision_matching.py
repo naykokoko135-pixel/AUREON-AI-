@@ -412,11 +412,19 @@ class TestSemanticVisionAndMatching(unittest.TestCase):
                 source_video=src_video,
             )
             error_message = str(job.get("error_message", ""))
-            if job["status"] != "COMPLETED" and any(
-                f"Gemini Vision HTTP {status}" in error_message for status in (429, 503)
-            ):
+            transient_vision_failure = any(
+                marker in error_message.lower()
+                for marker in (
+                    "gemini vision http 429",
+                    "gemini vision http 503",
+                    "timed out",
+                    "timeout",
+                    "temporarily unavailable",
+                )
+            )
+            if job["status"] != "COMPLETED" and transient_vision_failure:
                 self.skipTest(
-                    "Gemini Vision API quota/temporary availability returned "
+                    "Gemini Vision API quota/temporary network availability returned "
                     f"{error_message}; live Vision was attempted but not verified"
                 )
             self.assertEqual(job["status"], "COMPLETED")

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Myanmar Recap Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo-dot"></span>
+      <div>
+        <h1>Myanmar Recap Studio</h1>
+        <p class="subtitle">Video-Only Burmese Recap Pipeline • 16:9 &amp; 9:16 • &lt;512MB RAM</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span id="healthBadge" class="badge badge-muted">Checking health...</span>
+      <button id="logoutBtn" class="btn btn-ghost hidden" onclick="logout()">Logout</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="loginCard" class="card auth-card hidden">
+      <h2>Studio Sign In</h2>
+      <p class="muted">Sign in to upload real source videos, match clips, and render 720p Burmese recaps.</p>
+      <div class="form-row">
+        <input id="loginUser" type="text" placeholder="Username" value="admin" />
+        <input id="loginPass" type="password" placeholder="Password" />
+        <button class="btn btn-primary" onclick="login()">Sign In</button>
+      </div>
+      <p id="loginError" class="error-text"></p>
+    </section>
+
+    <div id="dashboardContent" class="grid hidden">
+      <section class="card span-2">
+        <div class="card-header">
+          <h2>System Health &amp; Resource Monitor</h2>
+          <button class="btn btn-secondary" onclick="refreshAll()">Refresh</button>
+        </div>
+        <div id="healthGrid" class="stats-grid"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>Source Video Upload</h2>
+        </div>
+        <p class="muted">Real MP4/MKV footage only (images &amp; audio-only rejected via ffprobe).</p>
+        <div class="stack">
+          <input id="uploadFile" type="file" accept="video/*" />
+          <input id="uploadTitle" type="text" placeholder="Title (e.g. Skyward Lanterns)" />
+          <select id="uploadCategory">
+            <option value="anime">Anime</option>
+            <option value="3d_animation">3D Animation</option>
+            <option value="cartoon">Cartoon</option>
+            <option value="donghua">Donghua</option>
+            <option value="international_movie">International Movie</option>
+          </select>
+          <select id="jobAspectRatio">
+            <option value="16:9">16:9 (YouTube / Facebook 1280x720)</option>
+            <option value="9:16">9:16 (TikTok / Reels 720x1280)</option>
+          </select>
+          <input id="uploadCountry" type="text" placeholder="Origin Country (e.g. JP, CN, US)" value="JP" />
+          <textarea id="uploadSynopsis" rows="3" placeholder="Grounded story synopsis..."></textarea>
+          <button class="btn btn-primary" onclick="uploadSourceVideo()">Upload &amp; Validate Video</button>
+          <p id="uploadStatus" class="muted"></p>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>Uploaded Videos &amp; Discovery Library</h2>
+          <button class="btn btn-secondary" onclick="runRadar()">Scan Feeds</button>
+        </div>
+        <div id="radarSummary" class="notice hidden"></div>
+        <div id="mediaList" class="list-container"></div>
+      </section>
+
+      <section class="card span-2">
+        <div class="card-header">
+          <h2>Recap Jobs, Clip Provenance &amp; Output Preview</h2>
+        </div>
+        <div id="jobsList" class="list-container"></div>
+      </section>
+
+      <section class="card span-2">
+        <div class="card-header">
+          <h2>Live Pipeline Logs</h2>
+        </div>
+        <pre id="logsBox" class="logs-box">Loading logs...</pre>
+      </section>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

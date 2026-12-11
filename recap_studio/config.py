@@ -74,7 +74,7 @@ class Settings:
     # Background Worker & Video-Only Strictness
     worker_concurrency: int = field(default_factory=lambda: _env_int("WORKER_CONCURRENCY", 1))
     worker_poll_interval_sec: float = field(default_factory=lambda: _env_float("WORKER_POLL_INTERVAL_SEC", 0.5))
-    require_real_speech: bool = field(default_factory=lambda: _env_bool("REQUIRE_REAL_SPEECH", False))
+    require_real_speech: bool = field(default_factory=lambda: _env_bool("REQUIRE_REAL_SPEECH", os.getenv("APP_ENV", "development").lower() == "production"))
     require_vision: bool = field(default_factory=lambda: _env_bool("REQUIRE_VISION", False))
     min_match_confidence: float = field(default_factory=lambda: _env_float("MIN_MATCH_CONFIDENCE", 0.35))
     radar_timeout_sec: float = field(default_factory=lambda: _env_float("RADAR_TIMEOUT_SEC", 15.0))

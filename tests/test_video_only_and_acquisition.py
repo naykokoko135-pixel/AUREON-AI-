@@ -156,6 +156,10 @@ class TestVideoOnlyAndAcquisition(unittest.TestCase):
             auto_acquire_video=True,
             source_retry_limit_per_provider=1,
             source_cooldown_sec=30,
+            gemini_api_key="",
+            deepseek_api_key="",
+            groq_api_key="",
+            huggingface_api_key="",
         )
         settings.ensure_directories()
         db = Database(settings.db_path)

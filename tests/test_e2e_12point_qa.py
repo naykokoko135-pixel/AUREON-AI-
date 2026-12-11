@@ -139,13 +139,19 @@ class Test12PointE2EQA(unittest.TestCase):
             job_id = job_resp.json()["job"]["id"]
 
             job = None
-            for _ in range(60):
+            # Real FFmpeg rendering can exceed 15 seconds even for this small
+            # fixture on slower CI runners and Android/Termux devices.
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
                 st = client.get(f"/api/jobs/{job_id}", headers=headers).json()["job"]
                 if st["status"] in {"COMPLETED", "FAILED"}:
                     job = st
                     break
-                time.sleep(0.25)
-            self.assertIsNotNone(job)
+                time.sleep(0.5)
+            self.assertIsNotNone(
+                job,
+                f"Background job {job_id} did not finish within 180 seconds",
+            )
             self.assertEqual(job["status"], "COMPLETED")
             self.assertEqual(job["is_synthetic_preview"], 0)
             self.assertGreaterEqual(job["hallucination_score"], 0.7)

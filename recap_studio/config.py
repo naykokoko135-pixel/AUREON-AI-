@@ -13,6 +13,19 @@ from pathlib import Path
 from typing import List
 
 
+def _default_subtitle_font_path() -> str:
+    """Find Noto Sans Myanmar on Linux servers and Android/Termux."""
+    candidates = (
+        "/usr/share/fonts/truetype/noto/NotoSansMyanmar-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansMyanmar-Regular.otf",
+        "/system/fonts/NotoSansMyanmar-Regular.otf",
+        "/system/fonts/NotoSansMyanmarUI-Regular.otf",
+    )
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            return candidate
+    return candidates[0]
+
 def _env_bool(name: str, default: bool = False) -> bool:
     raw = os.getenv(name)
     if raw is None:
@@ -90,10 +103,7 @@ class Settings:
     chunk_duration_sec: int = field(default_factory=lambda: _env_int("CHUNK_DURATION_SEC", 15))
     subtitle_font_name: str = field(default_factory=lambda: os.getenv("SUBTITLE_FONT_NAME", "Noto Sans Myanmar"))
     subtitle_font_path: str = field(
-        default_factory=lambda: os.getenv(
-            "SUBTITLE_FONT_PATH",
-            "/usr/share/fonts/truetype/noto/NotoSansMyanmar-Regular.ttf",
-        )
+        default_factory=lambda: os.getenv("SUBTITLE_FONT_PATH") or _default_subtitle_font_path()
     )
     subtitle_color_hex: str = field(default_factory=lambda: os.getenv("SUBTITLE_COLOR_HEX", "#FFD700"))
 

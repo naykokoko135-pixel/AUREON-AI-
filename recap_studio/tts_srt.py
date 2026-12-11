@@ -231,7 +231,7 @@ class BurmeseTTSService:
                 return path.resolve().as_posix().replace("'", "'\\''")
 
             concat_path.write_text(
-                "".join(f"file '{quote_concat_path(path)}'\\n" for path in part_paths),
+                "".join(f"file '{quote_concat_path(path)}'\n" for path in part_paths),
                 encoding="utf-8",
             )
             subprocess.run(

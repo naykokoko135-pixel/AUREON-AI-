@@ -32,7 +32,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run 25-minute 720p stress test
-        run: python -m unittest tests.test_25min_render_stress -v
+        run: python -m unittest discover -s tests -p 'test_25min_render_stress.py' -v
 
       - name: Upload render and test report
         if: always()
@@ -41,5 +41,6 @@ jobs:
           name: 25-minute-render-stress-output
           path: |
             25min-render-summary.json
+            25min-render-output.mp4
           if-no-files-found: warn
           retention-days: 7

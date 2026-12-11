@@ -48,6 +48,7 @@ class TestSemanticVisionAndMatching(unittest.TestCase):
             temp_dir=tmp / "data" / "tmp",
             auto_acquire_video=False,
             require_real_speech=False,
+            edge_tts_enabled=False,
             require_vision=False,
             min_match_confidence=0.35,
             gemini_api_key="",
@@ -410,8 +411,14 @@ class TestSemanticVisionAndMatching(unittest.TestCase):
                 synopsis="Animated color test bars and moving timecode counter across 10 seconds.",
                 source_video=src_video,
             )
-            if job["status"] != "COMPLETED" and "Gemini Vision HTTP 429" in str(job.get("error_message", "")):
-                self.skipTest("Gemini Vision API quota/rate limit returned HTTP 429; live Vision was attempted but not verified")
+            error_message = str(job.get("error_message", ""))
+            if job["status"] != "COMPLETED" and any(
+                f"Gemini Vision HTTP {status}" in error_message for status in (429, 503)
+            ):
+                self.skipTest(
+                    "Gemini Vision API quota/temporary availability returned "
+                    f"{error_message}; live Vision was attempted but not verified"
+                )
             self.assertEqual(job["status"], "COMPLETED")
             self.assertEqual(job["vision_provider_used"], "gemini_vision")
             self.assertEqual(job["ai_provider_used"], "gemini")

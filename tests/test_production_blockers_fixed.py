@@ -128,6 +128,7 @@ class TestProductionBlockersFixed(unittest.TestCase):
             db_path=self.base / "tts_strict.db",
             temp_dir=self.base / "tmp",
             require_real_speech=True,
+            edge_tts_enabled=False,
         )
         tts_strict = BurmeseTTSService(strict_settings)
         segs = [RecapSegment("အဖွင့်", "မင်္ဂလာပါ။", "intro", 2.0)]

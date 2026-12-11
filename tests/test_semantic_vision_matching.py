@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -49,6 +50,10 @@ class TestSemanticVisionAndMatching(unittest.TestCase):
             require_real_speech=False,
             require_vision=False,
             min_match_confidence=0.35,
+            gemini_api_key="",
+            deepseek_api_key="",
+            groq_api_key="",
+            huggingface_api_key="",
         )
         for k, v in overrides.items():
             setattr(base, k, v)
@@ -383,7 +388,14 @@ class TestSemanticVisionAndMatching(unittest.TestCase):
             src_video = tmp / "live_10s.mp4"
             _make_multi_scene_mp4(src_video, duration=10.0)
 
-            ai = AIStoryEngine(settings)
+            def deterministic_text_from_live_scenes(prompt: str) -> str:
+                scene_ids = re.findall(r'"scene_id"\s*:\s*"([^"]+)"', prompt)
+                scene_id = scene_ids[0] if scene_ids else "scene_1"
+                return json.dumps({"segments": [{"narration_id": "nar_1", "scene_id": scene_id, "chapter": "စမ်းသပ်မှု", "text_my": "ဗီဒီယိုထဲတွင် မြင်တွေ့ရသော လှုပ်ရှားမှုကို ဖော်ပြထားပါတယ်။", "match_keywords": ["video", "motion"], "duration_sec": 3.0}]}, ensure_ascii=False)
+
+            # This test exercises the real Gemini Vision request only. Keep script generation
+            # deterministic so unrelated text-model quota/timeouts cannot invalidate Vision QA.
+            ai = AIStoryEngine(settings, transport_override={"gemini": deterministic_text_from_live_scenes})
             tts = BurmeseTTSService(settings)
             renderer = ChunkedVideoRenderer(settings)
             acq = VideoAcquisitionService(settings)

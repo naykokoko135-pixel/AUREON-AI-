@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -121,6 +122,9 @@ class Test25MinuteRenderStress(unittest.TestCase):
             self.assertLessEqual(result.duration_sec, DURATION + 2)
             self.assertTrue(result.has_audio)
 
+            published_output = Path.cwd() / "25min-render-output.mp4"
+            shutil.copy2(output, published_output)
+
             report = {
                 "status": "PASS",
                 "test_source": "generated FFmpeg moving test pattern (not movie footage)",
@@ -130,7 +134,7 @@ class Test25MinuteRenderStress(unittest.TestCase):
                 "chunks_rendered": result.chunks_rendered,
                 "peak_python_rss_mb": result.peak_ram_mb,
                 "output_bytes": output.stat().st_size,
-                "output_file": str(output),
+                "output_file": str(published_output),
                 "note": "GitHub runner result; not proof of Render 512 MB container memory.",
             }
             Path(os.getenv("STRESS_REPORT_PATH", "25min-render-summary.json")).write_text(

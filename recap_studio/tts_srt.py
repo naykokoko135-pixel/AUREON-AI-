@@ -163,7 +163,7 @@ def convert_wav_to_mp3(wav_path: Path, mp3_path: Path) -> None:
 
 
 class BurmeseTTSService:
-    """myvoice Burmese TTS adapter with explicit real-speech validation vs non-speech fallback."""
+    """Burmese TTS adapter: configured myvoice API, free Edge neural voice, then explicit tone fallback."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -187,6 +187,74 @@ class BurmeseTTSService:
         validate_audio_stream(raw_audio)
         return True
 
+    def _call_edge_tts(self, segments: List[RecapSegment], raw_wav: Path, out_dir: Path, job_id: str) -> bool:
+        """Synthesize genuine Burmese speech with Microsoft's online Edge neural voices."""
+        if not self.settings.edge_tts_enabled:
+            return False
+        text = " ".join(segment.text_my.strip() for segment in segments if segment.text_my.strip())
+        if not text:
+            raise RuntimeError("No Burmese narration text supplied to Edge TTS")
+
+        try:
+            import edge_tts
+        except ImportError as exc:
+            raise RuntimeError("edge-tts dependency is not installed") from exc
+
+        voice = self.settings.edge_tts_voice
+        chunks: List[str] = []
+        for sentence in re.split(r"(?<=[။.!?])\\s+", text):
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+            while len(sentence) > 2000:
+                split_at = sentence.rfind(" ", 0, 2000)
+                if split_at < 500:
+                    split_at = 2000
+                chunks.append(sentence[:split_at].strip())
+                sentence = sentence[split_at:].strip()
+            if sentence:
+                chunks.append(sentence)
+
+        if not chunks:
+            raise RuntimeError("No usable Burmese text for Edge TTS")
+
+        part_paths = [out_dir / f"{job_id}_edge_{i:03d}.mp3" for i in range(len(chunks))]
+        concat_path = out_dir / f"{job_id}_edge_concat.txt"
+        combined_mp3 = out_dir / f"{job_id}_edge_combined.mp3"
+        try:
+            for text_chunk, part_path in zip(chunks, part_paths):
+                edge_tts.Communicate(text_chunk, voice).save_sync(str(part_path))
+                if not part_path.is_file() or part_path.stat().st_size < 256:
+                    raise RuntimeError("Edge TTS returned an empty audio chunk")
+
+            def quote_concat_path(path: Path) -> str:
+                return path.resolve().as_posix().replace("'", "'\\''")
+
+            concat_path.write_text(
+                "".join(f"file '{quote_concat_path(path)}'\\n" for path in part_paths),
+                encoding="utf-8",
+            )
+            subprocess.run(
+                ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "concat",
+                 "-safe", "0", "-i", str(concat_path), "-c:a", "libmp3lame",
+                 "-qscale:a", "4", str(combined_mp3)],
+                check=True, timeout=180,
+            )
+            subprocess.run(
+                ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i",
+                 str(combined_mp3), "-ar", "22050", "-ac", "1", str(raw_wav)],
+                check=True, timeout=120,
+            )
+            validate_audio_stream(raw_wav)
+            logger.info("Edge Burmese neural TTS synthesized voice=%s chunks=%d", voice, len(chunks))
+            return True
+        finally:
+            for path in [*part_paths, concat_path, combined_mp3]:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     def synthesize(self, job_id: str, segments: List[RecapSegment], out_dir: Path) -> TTSOutput:
         out_dir.mkdir(parents=True, exist_ok=True)
         raw_wav = out_dir / f"{job_id}_raw.wav"
@@ -200,23 +268,31 @@ class BurmeseTTSService:
         engine_used = "non_speech_tone_fallback"
         is_real_speech = False
 
+        provider_errors: List[str] = []
         try:
             if self._call_myvoice_api(full_text, raw_wav):
                 engine_used = "myvoice_remote_api"
                 is_real_speech = True
         except Exception as exc:
-            logger.warning(f"myvoice remote API unavailable ({exc})")
-            if self.settings.require_real_speech:
-                raise RuntimeError(f"Real Burmese speech required but myvoice API failed: {exc}")
+            provider_errors.append(f"myvoice: {exc}")
+            logger.warning("myvoice remote API unavailable (%s)", exc)
+
+        if not is_real_speech and self.settings.edge_tts_enabled:
+            try:
+                if self._call_edge_tts(segments, raw_wav, out_dir, job_id):
+                    engine_used = f"edge_tts_{self.settings.edge_tts_voice}"
+                    is_real_speech = True
+            except Exception as exc:
+                provider_errors.append(f"Edge TTS: {exc}")
+                logger.warning("Burmese Edge TTS unavailable (%s)", exc)
 
         if not is_real_speech:
             if self.settings.require_real_speech:
-                raise RuntimeError(
-                    "Real Burmese speech engine required (MYVOICE_API_URL not configured); "
-                    "non-speech fallback rejected."
-                )
+                detail = "; ".join(provider_errors) or "no real Burmese TTS provider configured"
+                raise RuntimeError(f"Real Burmese speech required; providers failed: {detail}")
             logger.warning(
-                f"Job {job_id}: MYVOICE_API_URL not configured; using non_speech_tone_fallback (not real Burmese speech)."
+                "Job %s: real Burmese TTS unavailable; using non_speech_tone_fallback (not real speech).",
+                job_id,
             )
             _synthesize_non_speech_tone_fallback(raw_wav, total_duration)
 

@@ -20,6 +20,10 @@ class TestRealVideoRenderLowMemoryAndRecovery(unittest.TestCase):
             media_dir=base / "media",
             output_dir=base / "outputs",
             temp_dir=base / "tmp",
+            gemini_api_key="",
+            deepseek_api_key="",
+            groq_api_key="",
+            huggingface_api_key="",
         )
         self.settings.ensure_directories()
         self.db = Database(self.settings.db_path)

@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,12 +15,39 @@ class TestBurmeseTTSSRTAndLUFS(unittest.TestCase):
             data_dir=Path(self.tmp.name),
             db_path=Path(self.tmp.name) / "tts.db",
             temp_dir=Path(self.tmp.name) / "tmp",
+            edge_tts_enabled=False,
         )
         self.settings.ensure_directories()
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    @unittest.skipUnless(os.getenv("EDGE_TTS_LIVE_TEST") == "1", "Live Edge Burmese TTS test disabled")
+    def test_live_edge_burmese_neural_speech(self) -> None:
+        settings = Settings(
+            data_dir=Path(self.tmp.name),
+            db_path=Path(self.tmp.name) / "live-tts.db",
+            temp_dir=Path(self.tmp.name) / "live-tmp",
+            edge_tts_enabled=True,
+            edge_tts_voice="my-MM-NilarNeural",
+            require_real_speech=True,
+        )
+        settings.ensure_directories()
+        segments = [
+            RecapSegment(
+                chapter="အသံစမ်းသပ်မှု",
+                text_my="မင်္ဂလာပါ။ ဒီနေ့ မြန်မာအသံ စမ်းသပ်နေပါတယ်။",
+                scene_cue="voice_test",
+                duration_sec=4.0,
+            )
+        ]
+        out = BurmeseTTSService(settings).synthesize(
+            "live_edge_tts_test", segments, Path(self.tmp.name) / "live-out"
+        )
+        self.assertTrue(out.is_real_burmese_speech)
+        self.assertTrue(out.mp3_path.exists())
+        self.assertGreater(out.duration_sec, 0.5)
+        self.assertIn("edge_tts_", out.tts_engine_used)
     def test_tts_wav_mp3_srt_and_lufs(self) -> None:
         tts = BurmeseTTSService(self.settings)
         segments = [

@@ -187,6 +187,10 @@ class TestProductionBlockersFixed(unittest.TestCase):
             auto_acquire_video=False,
             require_real_speech=False,
             telegram_webhook_secret="sec",
+            gemini_api_key="",
+            deepseek_api_key="",
+            groq_api_key="",
+            huggingface_api_key="",
         )
         db = Database(settings.db_path)
         db.run_migrations()

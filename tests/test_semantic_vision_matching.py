@@ -159,7 +159,7 @@ class TestSemanticVisionAndMatching(unittest.TestCase):
                 source_video=src_video,
             )
 
-            if job["status"] != "COMPLETED" and "Gemini Vision HTTP 429" in str(job.get("error", "")):
+            if job["status"] != "COMPLETED" and "Gemini Vision HTTP 429" in str(job.get("error_message", "")):
                 self.skipTest("Gemini Vision API quota/rate limit returned HTTP 429; live Vision was attempted but not verified")
             self.assertEqual(job["status"], "COMPLETED")
             self.assertEqual(job["vision_provider_used"], "gemini_vision")

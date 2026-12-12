@@ -83,7 +83,7 @@ class TestLiveGeminiFullPipeline(unittest.TestCase):
         )
         self.assertEqual(result["status"], "COMPLETED", result.get("error_message"))
         self.assertEqual(result["vision_provider_used"], "gemini_vision")
-        self.assertEqual(result["script_provider_used"], "gemini")
+        self.assertEqual(result["ai_provider_used"], "gemini")
         self.assertEqual(result["is_real_burmese_speech"], 1)
         self.assertTrue(str(result["tts_engine_used"]).startswith("edge_tts_"))
         self.assertGreaterEqual(float(result["hallucination_score"]), 0.70)
@@ -128,7 +128,7 @@ class TestLiveGeminiFullPipeline(unittest.TestCase):
         report = {
             "status": "PASS",
             "vision_provider": result["vision_provider_used"],
-            "script_provider": result["script_provider_used"],
+            "script_provider": result["ai_provider_used"],
             "scene_count": len(scenes),
             "matched_clip_count": len(provenance),
             "tts_engine": result["tts_engine_used"],

@@ -4,6 +4,8 @@ import re
 import subprocess
 import tempfile
 import unittest
+import httpx
+from unittest.mock import patch
 from pathlib import Path
 
 from recap_studio.ai_engine import (
@@ -339,6 +341,38 @@ class TestSemanticVisionAndMatching(unittest.TestCase):
             self.assertEqual(job["status"], "RETRYING_MATCH")
             self.assertIn("LOW_CONFIDENCE_CLIP_MATCH", job["error_message"])
             self.assertFalse(job["video_path"])
+
+    def test_gemini_vision_retries_429_and_503_respecting_retry_hints(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            settings = self._make_settings(tmp, gemini_api_key="dummy-test-key")
+            ai = AIStoryEngine(settings)
+            frame = tmp / "frame.jpg"
+            frame.write_bytes(b"fake-jpeg-frame")
+
+            request = httpx.Request("POST", "https://example.test/gemini")
+            responses = [
+                httpx.Response(429, headers={"Retry-After": "2"}, request=request),
+                httpx.Response(
+                    503,
+                    json={"error": {"details": [{"retryDelay": "3s"}]}},
+                    request=request,
+                ),
+                httpx.Response(
+                    200,
+                    json={"candidates": [{"content": {"parts": [{"text": '{"scenes": []}'}]}}]},
+                    request=request,
+                ),
+            ]
+
+            with patch("recap_studio.ai_engine.httpx.post", side_effect=responses) as post, patch("recap_studio.ai_engine.time.sleep") as sleep:
+                result = ai._call_gemini_vision(
+                    tmp / "video.mp4", [(1.0, frame)], "Describe scenes"
+                )
+
+            self.assertEqual(result, '{"scenes": []}')
+            self.assertEqual(post.call_count, 3)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [2.0, 3.0])
 
     def test_text_only_providers_never_labeled_as_vision(self) -> None:
         with tempfile.TemporaryDirectory() as td:

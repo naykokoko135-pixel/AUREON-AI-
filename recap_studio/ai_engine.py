@@ -214,21 +214,75 @@ class AIStoryEngine:
 
         url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
         headers = {"x-goog-api-key": self.settings.gemini_api_key, "Content-Type": "application/json"}
-
+        retryable_statuses = {408, 429, 500, 502, 503, 504}
+        max_attempts = 5
         last_exc: Optional[Exception] = None
-        for attempt in range(1, 4):
+
+        for attempt in range(1, max_attempts + 1):
             try:
-                resp = httpx.post(url, headers=headers, json={"contents": [{"parts": parts}]}, timeout=60.0)
-                if resp.status_code in {429, 503}:
-                    raise RuntimeError(f"Gemini Vision HTTP {resp.status_code}")
+                resp = httpx.post(
+                    url,
+                    headers=headers,
+                    json={"contents": [{"parts": parts}]},
+                    timeout=60.0,
+                )
+                if resp.status_code in retryable_statuses:
+                    raise httpx.HTTPStatusError(
+                        f"Transient Gemini Vision HTTP {resp.status_code}",
+                        request=resp.request,
+                        response=resp,
+                    )
                 resp.raise_for_status()
-                data = resp.json()
-                return data["candidates"][0]["content"]["parts"][0]["text"]
-            except Exception as exc:
+                return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+
+            except httpx.HTTPStatusError as exc:
                 last_exc = exc
-                logger.warning(f"Gemini Vision attempt {attempt} failed: {type(exc).__name__}")
-                if attempt < 3:
-                    time.sleep(0.4 * (2 ** (attempt - 1)))
+                status = exc.response.status_code
+                if status not in retryable_statuses or attempt == max_attempts:
+                    body = (exc.response.text or "")[:1200]
+                    logger.error(f"Gemini Vision terminal HTTP {status}: {body}")
+                    raise
+
+                delay: Optional[float] = None
+                retry_after = exc.response.headers.get("Retry-After")
+                if retry_after:
+                    try:
+                        delay = float(retry_after)
+                    except (TypeError, ValueError):
+                        delay = None
+
+                if delay is None:
+                    try:
+                        payload = exc.response.json()
+                        for detail in payload.get("error", {}).get("details", []):
+                            raw_delay = detail.get("retryDelay")
+                            if isinstance(raw_delay, str) and raw_delay.endswith("s"):
+                                delay = float(raw_delay[:-1])
+                                break
+                    except (ValueError, TypeError, AttributeError):
+                        delay = None
+
+                if delay is None:
+                    delay = float(2 ** (attempt - 1))
+                delay = min(60.0, max(1.0, delay))
+                logger.warning(
+                    f"Gemini Vision transient HTTP {status}; retry "
+                    f"{attempt}/{max_attempts} after {delay:.1f}s"
+                )
+                time.sleep(delay)
+
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt == max_attempts:
+                    raise
+                delay = min(30.0, float(2 ** (attempt - 1)))
+                logger.warning(
+                    f"Gemini Vision transport failure; retry "
+                    f"{attempt}/{max_attempts} after {delay:.1f}s: "
+                    f"{type(exc).__name__}"
+                )
+                time.sleep(delay)
+
         raise RuntimeError(f"Gemini Vision failed after retries: {last_exc}")
 
     def _parse_scenes_json(self, raw_text: str, source_duration_sec: float) -> List[AnalyzedScene]:

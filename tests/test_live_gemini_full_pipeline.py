@@ -17,7 +17,7 @@ from recap_studio.database import Database
 from recap_studio.pipeline import RecapPipeline
 
 
-class TestLiveGeminiFullPipeline(unittest.TestCase):
+class TestLiveGeminiPortraitPipeline(unittest.TestCase):
     def setUp(self) -> None:
         if not __import__("os").getenv("GEMINI_API_KEY"):
             self.skipTest("GEMINI_API_KEY secret is not configured")
@@ -36,8 +36,8 @@ class TestLiveGeminiFullPipeline(unittest.TestCase):
             edge_tts_enabled=True,
             edge_tts_voice="my-MM-NilarNeural",
             min_match_confidence=0.15,
-            render_width=1280,
-            render_height=720,
+            render_width=720,
+            render_height=1280,
             render_fps=24,
             chunk_duration_sec=15,
             max_ram_mb=512,
@@ -83,7 +83,7 @@ class TestLiveGeminiFullPipeline(unittest.TestCase):
             category="3d_animation",
             synopsis=synopsis,
             source_video=self.source,
-            aspect_ratio="16:9",
+            aspect_ratio="9:16",
         )
         self.assertEqual(result["status"], "COMPLETED", result.get("error_message"))
         self.assertEqual(result["vision_provider_used"], "gemini_vision")
@@ -125,7 +125,7 @@ class TestLiveGeminiFullPipeline(unittest.TestCase):
         v = [s for s in streams if s["codec_type"] == "video"]
         a = [s for s in streams if s["codec_type"] == "audio"]
         self.assertEqual(len(v), 1)
-        self.assertEqual((v[0]["width"], v[0]["height"]), (1280, 720))
+        self.assertEqual((v[0]["width"], v[0]["height"]), (720, 1280))
         self.assertEqual(len(a), 1)
         self.assertLess(float(result["peak_ram_mb"]), 512.0)
 
@@ -138,7 +138,7 @@ class TestLiveGeminiFullPipeline(unittest.TestCase):
             "tts_engine": result["tts_engine_used"],
             "real_burmese_speech": True,
             "hallucination_score": result["hallucination_score"],
-            "output_resolution": "1280x720",
+            "output_resolution": "720x1280",
             "output_duration_sec": float(json.loads(probe.stdout)["format"]["duration"]),
             "peak_python_rss_mb": result["peak_ram_mb"],
             "source": "generated moving QA footage, not copyrighted movie footage",

@@ -98,8 +98,8 @@ class Test25MinuteRenderStress(unittest.TestCase):
                     start = i * CHUNK
                     end = (i + 1) * CHUNK
                     handle.write(
-                        f"{i + 1}\\n{srt_time(start)} --> {srt_time(end)}\\n"
-                        "စမ်းသပ်ရန် မြန်မာစာ စာတန်း။\\n\\n"
+                        f"{i + 1}\n{srt_time(start)} --> {srt_time(end)}\n"
+                        "စမ်းသပ်ရန် မြန်မာစာ စာတန်း။\n\n"
                     )
 
             result = ChunkedVideoRenderer(settings).render(

@@ -1,0 +1,56 @@
+name: Live Gemini Portrait 9x16 E2E
+
+on:
+  push:
+    branches:
+      - test/live-gemini-portrait-e2e
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-gemini-portrait-e2e:
+    name: Live Gemini + Burmese TTS + 720x1280 Portrait MP4
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: test/live-gemini-portrait-e2e
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg and Myanmar fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra fontconfig
+          fc-cache -f -v
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run live Gemini Vision, live Gemini script, Burmese TTS and portrait render
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          EDGE_TTS_ENABLED: "true"
+          REQUIRE_REAL_SPEECH: "true"
+          REQUIRE_VISION: "true"
+        run: python -m unittest discover -s tests -p 'test_live_gemini_full_pipeline.py' -v
+
+      - name: Upload portrait MP4, audio, subtitles and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-gemini-burmese-portrait-9x16
+          path: |
+            live-gemini-e2e.mp4
+            live-gemini-e2e.mp3
+            live-gemini-e2e.srt
+            live-gemini-e2e-report.json
+          if-no-files-found: warn
+          retention-days: 7

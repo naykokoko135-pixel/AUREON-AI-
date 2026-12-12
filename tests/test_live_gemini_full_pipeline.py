@@ -48,9 +48,13 @@ class TestLiveGeminiFullPipeline(unittest.TestCase):
         self.db.run_migrations()
         self.source = self.base / "live_moving_source.mp4"
         vf = (
-            "drawbox=x='mod(t*80,1000)':y=90:w=180:h=140:color=red:t=fill:enable='between(t,0,4.9)',"
-            "drawbox=x='mod(t*80,1000)':y=290:w=180:h=140:color=blue:t=fill:enable='between(t,5,9.9)',"
-            "drawbox=x='mod(t*80,1000)':y=490:w=180:h=140:color=green:t=fill:enable='between(t,10,14.9)'"
+            "drawbox=x=0:y=0:w=1280:h=720:color=red:t=fill:enable='between(t,0,4.99)',"
+            "drawbox=x=0:y=0:w=1280:h=720:color=blue:t=fill:enable='between(t,5,9.99)',"
+            "drawbox=x=0:y=0:w=1280:h=720:color=green:t=fill:enable='between(t,10,14.99)',"
+            "drawbox=x='mod(t*120,1100)':y=260:w=150:h=150:color=white:t=fill:enable='between(t,0,14.99)',"
+            "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='SCENE ONE RED':fontcolor=white:fontsize=64:x=(w-text_w)/2:y=80:box=1:boxcolor=black@0.6:enable='between(t,0,4.99)',"
+            "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='SCENE TWO BLUE':fontcolor=white:fontsize=64:x=(w-text_w)/2:y=80:box=1:boxcolor=black@0.6:enable='between(t,5,9.99)',"
+            "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='SCENE THREE GREEN':fontcolor=white:fontsize=64:x=(w-text_w)/2:y=80:box=1:boxcolor=black@0.6:enable='between(t,10,14.99)'"
         )
         subprocess.run(
             [

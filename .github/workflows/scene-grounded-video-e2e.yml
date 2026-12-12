@@ -1,0 +1,54 @@
+name: Scene-Grounded Video E2E
+
+on:
+  push:
+    branches:
+      - test/scene-grounded-video-e2e
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scene-grounded-e2e:
+    name: Moving video to Burmese narration and 720p MP4
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: test/scene-grounded-video-e2e
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg and Myanmar fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra fontconfig
+          fc-cache -f -v
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run scene-grounded E2E with live Burmese TTS
+        env:
+          EDGE_TTS_ENABLED: "true"
+          REQUIRE_REAL_SPEECH: "true"
+        run: python -m unittest discover -s tests -p 'test_scene_grounded_video_e2e.py' -v
+
+      - name: Upload E2E MP4, MP3, SRT and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scene-grounded-burmese-e2e-output
+          path: |
+            scene-grounded-e2e-output.mp4
+            scene-grounded-e2e-output.mp3
+            scene-grounded-e2e-output.srt
+            scene-grounded-e2e-summary.json
+          if-no-files-found: warn
+          retention-days: 7

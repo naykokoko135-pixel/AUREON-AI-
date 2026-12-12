@@ -9,9 +9,11 @@ on:
     branches:
       - main
       - feat/myanmar-recap-studio
+      - fix/gemini-429-retry-backoff
   pull_request:
     branches:
       - main
+      - feat/myanmar-recap-studio
   workflow_dispatch:
 
 jobs:

@@ -332,9 +332,69 @@ class AIStoryEngine:
             raise RuntimeError("GEMINI_API_KEY not configured")
         url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
         headers = {"x-goog-api-key": self.settings.gemini_api_key, "Content-Type": "application/json"}
-        resp = httpx.post(url, headers=headers, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=30.0)
-        resp.raise_for_status()
-        return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+        last_exc: Optional[Exception] = None
+        retryable_statuses = {408, 429, 500, 502, 503, 504}
+        max_attempts = 5
+        for attempt in range(1, max_attempts + 1):
+            try:
+                resp = httpx.post(
+                    url,
+                    headers=headers,
+                    json={"contents": [{"parts": [{"text": prompt}]}]},
+                    timeout=60.0,
+                )
+                if resp.status_code in retryable_statuses:
+                    raise httpx.HTTPStatusError(
+                        f"Transient Gemini text HTTP {resp.status_code}",
+                        request=resp.request,
+                        response=resp,
+                    )
+                resp.raise_for_status()
+                return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            except httpx.HTTPStatusError as exc:
+                last_exc = exc
+                status = exc.response.status_code
+                if status not in retryable_statuses or attempt == max_attempts:
+                    body = (exc.response.text or "")[:1200]
+                    logger.error(f"Gemini text terminal HTTP {status}: {body}")
+                    raise
+                # Respect Google's Retry-After header or google.rpc.RetryInfo.retryDelay.
+                delay: Optional[float] = None
+                retry_after = exc.response.headers.get("Retry-After")
+                if retry_after:
+                    try:
+                        delay = float(retry_after)
+                    except (TypeError, ValueError):
+                        delay = None
+                if delay is None:
+                    try:
+                        payload = exc.response.json()
+                        for detail in payload.get("error", {}).get("details", []):
+                            raw_delay = detail.get("retryDelay")
+                            if isinstance(raw_delay, str) and raw_delay.endswith("s"):
+                                delay = float(raw_delay[:-1])
+                                break
+                    except (ValueError, TypeError, AttributeError):
+                        delay = None
+                if delay is None:
+                    delay = float(2 ** (attempt - 1))
+                delay = min(60.0, max(1.0, delay))
+                logger.warning(
+                    f"Gemini text transient HTTP {status}; retry {attempt}/{max_attempts} "
+                    f"after {delay:.1f}s"
+                )
+                time.sleep(delay)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt == max_attempts:
+                    raise
+                delay = min(30.0, float(2 ** (attempt - 1)))
+                logger.warning(
+                    f"Gemini text transport failure; retry {attempt}/{max_attempts} "
+                    f"after {delay:.1f}s: {type(exc).__name__}"
+                )
+                time.sleep(delay)
+        raise RuntimeError(f"Gemini text failed after retries: {last_exc}")
 
     def _call_deepseek(self, prompt: str) -> str:
         if "deepseek" in self.transport_override:

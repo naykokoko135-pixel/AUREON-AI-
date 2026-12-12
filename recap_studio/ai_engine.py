@@ -332,9 +332,35 @@ class AIStoryEngine:
             raise RuntimeError("GEMINI_API_KEY not configured")
         url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
         headers = {"x-goog-api-key": self.settings.gemini_api_key, "Content-Type": "application/json"}
-        resp = httpx.post(url, headers=headers, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=30.0)
-        resp.raise_for_status()
-        return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, 4):
+            try:
+                resp = httpx.post(
+                    url,
+                    headers=headers,
+                    json={"contents": [{"parts": [{"text": prompt}]}]},
+                    timeout=45.0,
+                )
+                if resp.status_code in {429, 500, 502, 503, 504}:
+                    raise httpx.HTTPStatusError(
+                        f"Transient Gemini text HTTP {resp.status_code}",
+                        request=resp.request,
+                        response=resp,
+                    )
+                resp.raise_for_status()
+                return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            except httpx.HTTPStatusError as exc:
+                last_exc = exc
+                if exc.response.status_code not in {429, 500, 502, 503, 504} or attempt == 3:
+                    raise
+                logger.warning(f"Gemini text transient HTTP {exc.response.status_code}; retry {attempt}/3")
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt == 3:
+                    raise
+                logger.warning(f"Gemini text transport failure; retry {attempt}/3: {type(exc).__name__}")
+            time.sleep(0.5 * (2 ** (attempt - 1)))
+        raise RuntimeError(f"Gemini text failed after retries: {last_exc}")
 
     def _call_deepseek(self, prompt: str) -> str:
         if "deepseek" in self.transport_override:
